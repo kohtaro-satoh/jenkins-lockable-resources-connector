@@ -41,5 +41,5 @@ Nothing has been released yet. The first release will contain:
 
 - Unit and integration tests in CI on Linux, Windows and macOS.
 - Runner behaviour the design relies on, checked on GitHub-hosted runners.
-- End-to-end tests (18 cases) against lockable-resources 1560 and 1611.
+- End-to-end tests (19 cases) against lockable-resources 1560 and 1611.
   See [docs/testing.md](docs/testing.md).

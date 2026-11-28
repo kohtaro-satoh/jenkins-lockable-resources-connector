@@ -218,13 +218,19 @@ self-hosted runner on a public repository is a risk, so none is attached).
 
 | Plugin                        | Run                                                                                                           | Judge   |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61 (latest)  | [45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249) | 77 / 77 |
-| 1560.va_b_cd589f23eb_         | [45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311) | 77 / 77 |
+| 1611.vd91dca_329d61 (latest)  | [46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714) | 84 / 84 |
+| 1560.va_b_cd589f23eb_         | [46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687) | 84 / 84 |
 
-(2026-11-26, before the post step released on success and before E19.) A run
+(2026-11-29, with the post step releasing on success, E19 included.) A run
 takes about 3 minutes. On both versions the audit trail
-showed no resource held twice (76 events on 31 resources), and the priority
-and Jenkins/Actions orders were as expected.
+showed no resource held twice (78 events on 31 resources), and the priority
+and Jenkins/Actions orders were as expected. The leases of E09, E15, E17 and E19
+were STALE, and those of E11 (released by the post step) and E16 were released
+(`FAILED`/`RELEASED`, or already gone).
+
+Before that change (2026-11-26, E01–E18) the same workflow passed 77 / 77 on
+1611 ([45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249))
+and 1560 ([45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)).
 
 Learned on the way:
 

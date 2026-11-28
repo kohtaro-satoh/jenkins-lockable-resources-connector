@@ -181,11 +181,15 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | プラグイン                    | run                                                                                                           | 判定    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61（最新）   | [45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249) | 77 / 77 |
-| 1560.va_b_cd589f23eb_         | [45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311) | 77 / 77 |
+| 1611.vd91dca_329d61（最新）   | [46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714) | 84 / 84 |
+| 1560.va_b_cd589f23eb_         | [46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687) | 84 / 84 |
 
-（2026-11-26。成功時に post ステップが解放するようにする前、E19 を加える前）1 run は約 3 分。どちらの版でも、監査ログに二重に保持されたリソースは無く（31 リソース、76 イベント）、
-priority の順と Jenkins / Actions の順も期待どおりだった。
+（2026-11-29。成功時に post ステップが解放する版で、E19 を含む）1 run は約 3 分。どちらの版でも、監査ログに二重に保持されたリソースは無く（31 リソース、78 イベント）、
+priority の順と Jenkins / Actions の順も期待どおりだった。E09、E15、E17、E19 の lease は
+STALE で、E11（post ステップが解放）と E16 の lease は解放されていた（`FAILED`/`RELEASED`、またはもう消えている）。
+
+この変更の前（2026-11-26、E01〜E18）は、同じワークフローが 1611（[45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249)）と
+1560（[45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)）で 77 / 77 だった。
 
 途中で分かったこと:
 
