@@ -3,7 +3,7 @@
 # input must name the version that is running.
 #
 # Several cases fail on purpose (a held job that fails must leave a STALE
-# lease). Those jobs carry continue-on-error, and the judge job compares every
+# lease, and its post step only warns). Those jobs carry continue-on-error, and the judge job compares every
 # job and step with what the design expects and reads the server's audit trail.
 # The run is green when the judge is.
 name: E2E
@@ -501,8 +501,8 @@ jobs:
       - name: E08 check free
         run: $E2E resource e2e-cancel-${{ matrix.key }} FREE
 
-  # E09 E11 E15 E16 E17 fail on purpose; verify-failures and the judge check
-  # what they left on the server.
+  # E09 E15 E16 E17 E19 fail on purpose; verify-failures and the judge check
+  # what they and E11 left on the server.
   e09:
     name: E09
     needs: preflight
@@ -527,13 +527,16 @@ jobs:
         with:
           token: ${{ secrets.E2E_ROBOT_TOKEN }}
           lock-id: ${{ steps.lock.outputs.lock-id }}
+      # The post steps' output follows this line.
+      - if: always()
+        run: echo "E2E-MARK E09-post"
 
+  # E11: no release step; the job succeeds, so the post step releases.
   e11:
     name: E11
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    continue-on-error: true
     outputs:
       lock-id: ${{ steps.lock.outputs.lock-id }}
     steps:
@@ -546,7 +549,10 @@ jobs:
           resource: e2e-fail-2
           timeout-for-allocate-resource: 5
       - name: E11 work, no release step
-        run: sleep 5
+        run: |
+          sleep 5
+          $E2E lock '${{ steps.lock.outputs.lock-id }}' ACQUIRED
+          echo "E2E-MARK E11-post"
 
   e15:
     name: E15
@@ -573,6 +579,8 @@ jobs:
         with:
           token: ${{ secrets.E2E_ROBOT_TOKEN }}
           lock-id: ${{ steps.lock.outputs.lock-id }}
+      - if: always()
+        run: echo "E2E-MARK E15-post"
 
   e16:
     name: E16
@@ -638,6 +646,37 @@ jobs:
       - name: E17 check still STALE
         if: always()
         run: $E2E lock '${{ steps.lock.outputs.lock-id }}' STALE
+
+  # E19: every step succeeds but the lease went STALE (daemon killed), and no
+  # release step: the post step must refuse to release it, like E17's release
+  # step. It reuses e2e-fail-2 once E11's post step has released it.
+  e19:
+    name: E19
+    needs: [preflight, e11]
+    if: always() && needs.preflight.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    continue-on-error: true
+    outputs:
+      lock-id: ${{ steps.lock.outputs.lock-id }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: E19 lock
+        id: lock
+        uses: ./
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          resource: e2e-fail-2
+          timeout-for-allocate-resource: 5
+      - name: E19 kill the heartbeat daemon
+        run: |
+          pkill -f 'dist/heartbeat.js'
+          sleep 1
+          ! pgrep -f 'dist/heartbeat.js'
+      - name: E19 wait for STALE
+        run: |
+          E2E_TIMEOUT=120 $E2E lock '${{ steps.lock.outputs.lock-id }}' STALE
+          echo "E2E-MARK E19-post"
 
   # E18: the runner loses the server for a while (iptables on the runner side).
   e18:
@@ -706,7 +745,8 @@ jobs:
         e15,
         e16,
         e17,
-        e18
+        e18,
+        e19
       ]
     if: always() && needs.preflight.result == 'success'
     runs-on: ubuntu-latest
@@ -745,18 +785,23 @@ jobs:
         run: $E2E admin accept true
 
   verify-failures:
-    needs: [preflight, e09, e11, e15, e16, e17]
+    needs: [preflight, e09, e11, e15, e16, e17, e19]
     if: always() && needs.preflight.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
-      - name: E09 E11 E15 leases became STALE
+      - name: E09 E15 leases became STALE
         run: |
-          for id in '${{ needs.e09.outputs.lock-id }}' '${{ needs.e11.outputs.lock-id }}' '${{ needs.e15.outputs.lock-id }}'; do
+          for id in '${{ needs.e09.outputs.lock-id }}' '${{ needs.e15.outputs.lock-id }}'; do
             test -n "$id"
             E2E_TIMEOUT=150 $E2E lock "$id" STALE
           done
+      - name: E11 lease released by the post step
+        if: always()
+        run: |
+          test -n '${{ needs.e11.outputs.lock-id }}'
+          $E2E lock '${{ needs.e11.outputs.lock-id }}' FAILED/RELEASED,GONE
       - name: E16 lease released
         if: always()
         run: |
@@ -765,6 +810,9 @@ jobs:
       - name: E17 lease still STALE
         if: always()
         run: $E2E lock '${{ needs.e17.outputs.lock-id }}' STALE
+      - name: E19 lease still STALE
+        if: always()
+        run: $E2E lock '${{ needs.e19.outputs.lock-id }}' STALE
       - name: An administrator releases the STALE leases
         if: always()
         run: |
@@ -789,6 +837,7 @@ jobs:
         e16,
         e17,
         e18,
+        e19,
         e12,
         verify-failures
       ]

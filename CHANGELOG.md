@@ -17,14 +17,18 @@ Nothing has been released yet. The first release will contain:
   (`resource`, `label`, `group`, `quantity`, `variable`, `inverse-precedence`,
   `resource-select-strategy`, `skip-if-locked`, `extra`, `priority`,
   `timeout-for-allocate-resource`, `timeout-unit`, `reason`).
-- The release sub-action (`/release`), required to free a lock. It refuses to
-  release a lease that is already STALE and retries transient failures for
-  about 60 s.
-- A heartbeat process that keeps the lease alive between the lock step and
-  the release step.
-- The post step: never releases a held lock (a failure while holding leaves a
-  STALE lease for an administrator to check); withdraws requests that were
-  never handed over; fails the job when a held lock was not released.
+- The release sub-action (`/release`), to release a lock as soon as the job is
+  done with it. It refuses to release a lease that is already STALE and
+  retries transient failures for about 60 s.
+- A heartbeat process that keeps the lease alive while the lock is held.
+- The post step: at the end of a job that succeeded, releases a lock still
+  held, with the same checks as the release step; after a failure or a
+  cancellation, does not release it but stops the heartbeats, so that the
+  lease goes STALE for an administrator to check, and only warns (the job has
+  already failed); withdraws requests that were never handed over. It reads
+  the job status from the internal `job-status` input (default
+  `${{ job.status }}`).
+- README advice on keeping the locked part of a job short.
 - Server URL and user name from the `LOCKABLE_RESOURCES_SERVER_URL` and
   `LOCKABLE_RESOURCES_USERNAME` environment variables; the token only from the
   `token` input.
