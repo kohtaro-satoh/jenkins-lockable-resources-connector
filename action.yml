@@ -1,8 +1,9 @@
 name: Jenkins Lockable Resources Connector
 description: >-
   Lock resources defined on a Jenkins controller (lockable-resources plugin)
-  from a GitHub Actions job, in the same queue as Jenkins lock() steps. Pair it
-  with the release sub-action.
+  from a GitHub Actions job, in the same queue as Jenkins lock() steps. The
+  lock is released when the job succeeds, or earlier with the release
+  sub-action; after a failure it is left STALE for an administrator to check.
 author: kohtaro-satoh
 branding:
   icon: lock
@@ -85,10 +86,18 @@ inputs:
       Reason shown on the Jenkins page. Default: "<workflow> #<run number>
       (<job>) <run URL>".
     required: false
+  job-status:
+    description: >-
+      Internal: lets the post step see whether the job succeeded, so that it
+      releases the lock only then. Do not set it.
+    required: false
+    default: ${{ job.status }}
 
 outputs:
   lock-id:
-    description: Lock ID issued by the server. Pass it to the release sub-action.
+    description: >-
+      Lock ID issued by the server. Pass it to the release sub-action to
+      release the lock before the end of the job.
   state:
     description: ACQUIRED or SKIPPED.
   acquired:

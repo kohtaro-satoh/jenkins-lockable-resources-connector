@@ -27,8 +27,9 @@ In scope:
 - every `lock()` selector (resource, label, group, quantity, extra, ...) passed
   through unchanged
 - the server's `lockEnvVars` as environment variables of later steps
-- release by an explicit release step. A lease held when the job fails or is
-  cancelled is not released; the server marks it STALE (§4.1)
+- release by the release step, or by the post step at the end of a job that
+  succeeded. A lease held when the job fails or is cancelled is not released;
+  the server marks it STALE (§4.1)
 
 Out of scope:
 
@@ -125,13 +126,15 @@ use; a user without RemoteUse gets 403.
 
 ### 4.1 Release policy
 
-**Only the release step written in the workflow releases. The post step never
-does.**
+**A held lock is released once the job is done with it, unless the job
+failed:** by the release step written in the workflow, or, when none has run,
+by the post step at the end of a job that succeeded. **After a failure nothing
+releases it.**
 
-If the job fails or is cancelled while it holds the lock, the action keeps the
-resources and only stops the heartbeats. About 60 s after the last heartbeat
-the server marks the lease STALE; an administrator checks the hardware and
-releases it on the Jenkins page.
+If a step fails or the job is cancelled while it holds the lock, the action
+keeps the resources and only stops the heartbeats. About 60 s after the last
+heartbeat the server marks the lease STALE; an administrator checks the
+hardware and releases it on the Jenkins page.
 
 The client cannot know what state a failed job left the hardware in, so a
 person looks before the next requester gets it. It is the same reason the
@@ -139,7 +142,8 @@ server never releases STALE leases by itself: a silent client may still be
 driving the hardware.
 
 **Difference from Jenkins `lock()`:** `lock()` releases when its block ends,
-even on failure. Here a failure while holding leads to STALE.
+even on failure. Here a failure while holding leads to STALE, and a success
+releases at the end of the job at the latest.
 
 **When "holding" starts:** when the lock step has handed the lock over to the
 workflow: environment variables and outputs set, heartbeat process started,
@@ -152,28 +156,66 @@ and go STALE, so that an administrator would have to look at resources nobody
 used. If the request was granted just before the withdrawal, the release frees
 it, which is safe for the same reason.
 
-**The release step's `if:` chooses the policy:**
+**How the post step knows whether the job succeeded:** the lock step has an
+internal input, `job-status`, whose default is `${{ job.status }}`. The
+runner evaluates an action's input defaults (the `job` context is allowed
+there) again for the post step
+([`ActionRunner`](https://github.com/actions/runner/blob/4812b901a6bfdbca2366376b798a6c1d28c4371f/src/Runner.Worker/ActionRunner.cs#L206-L218)), after the job's steps
+have run, and it updates `job.status` whenever a step fails or the job is
+cancelled ([`StepsRunner`](https://github.com/actions/runner/blob/4812b901a6bfdbca2366376b798a6c1d28c4371f/src/Runner.Worker/StepsRunner.cs#L272-L279)). This was
+verified on GitHub-hosted runners for success, failure, a step timeout, a
+cancelled run, a job timeout, container jobs, the action inside a composite
+action and an earlier post step that failed
+([testing.md §3](testing.md#3-runner-behaviour-m0), item 7).
 
-| Release step condition         | When an earlier step failed or was cancelled                  |
-| ------------------------------ | ------------------------------------------------------------- |
-| none (same as `success()`)     | the release step does not run → STALE (default, recommended) |
-| `if: always()`                 | released, as Jenkins `lock()` does                            |
+- The post step releases only on the exact value `success`. Anything else,
+  an empty or unexpected value included, leaves the lease STALE: when in
+  doubt, a person looks.
+- `post-if: success()` would be simpler, but the post step would then not run
+  after a failure, and it is needed there to withdraw a request and to stop the
+  heartbeats. Asking the REST API for the job's status would need an extra
+  token permission and a network round trip.
+- A workflow could set the input itself; its description says not to.
+
+**Which failures count:** the job status when the post step runs. That is a
+failure in any step up to the end of the job, also in a step that has nothing
+to do with the resources, and also in the post step of an action used after
+the lock step (post steps run in reverse order, so those run first). A failed
+step with `continue-on-error: true` does not count. Once the release step has
+run, nothing later matters. Hence the advice to put the release step right
+after the work (README, "Keep the lock short").
+
+**The release step chooses when; its `if:` chooses the policy:**
+
+| Release step                                 | The job succeeds                            | An earlier step failed or the job was cancelled |
+| -------------------------------------------- | ------------------------------------------- | ----------------------------------------------- |
+| none                                         | released by the post step at the end        | STALE                                           |
+| right after the work, no `if:` (recommended) | released right after the work               | the release step does not run → STALE           |
+| right after the work, `if: always()`         | released right after the work               | released, as Jenkins `lock()` does              |
 
 Use `always()` only where the resources need no checking after a failure.
 
+**Leaving a lease STALE after a failure does not fail the post step:** the job
+has already failed. A warning names the lock, why it was not released and when
+it becomes STALE, and the job summary shows it. A post step that could not
+release at the end of a *successful* job (the lease was STALE, or the release
+never got through) does fail, since the job would otherwise look green while an
+administrator is needed.
+
 **A lease that is already STALE** (for example the heartbeat process died and
-the later steps still succeeded): before releasing, the release step asks
-`GET /acquire/{lockId}/`; if the state is STALE it fails without releasing and
-leaves the lease to the administrator. The poll answer reports `state:
-"STALE"` (the plugin's own client maps it to UNKNOWN; this action reads it as
-STALE). A lease could still go STALE between that check and the release, but
-the heartbeats continue throughout, so it is unlikely in practice.
+the later steps still succeeded): before releasing, the release step, and the
+post step at the end of a successful job, ask `GET /acquire/{lockId}/`; if the
+state is STALE they fail without releasing and leave the lease to the
+administrator. The poll answer reports `state: "STALE"` (the plugin's own
+client maps it to UNKNOWN; this action reads it as STALE). A lease could still
+go STALE between that check and the release, but the heartbeats continue
+throughout, so it is unlikely in practice.
 
 ### 4.2 Lock scope
 
 `lock()` wraps a block. Workflow steps cannot be wrapped, so the lock covers
-**the steps from the lock step to the release step**. The release step is
-required; without it the post step fails the job and the lease goes STALE.
+**the steps from the lock step to the release step**, or to the end of the job
+when there is none.
 
 ```yaml
 jobs:
@@ -194,7 +236,8 @@ jobs:
 
       - run: ./flash.sh "$PLC0" # holds the lock
 
-      # Required. Without an if:, it does not run after a failure: STALE.
+      # Recommended. Without an if:, it does not run after a failure: STALE.
+      # Without the step, the post step releases at the end of a successful job.
       - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@<commit-sha>
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -209,12 +252,12 @@ jobs:
 | -------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | lock step (main)           | `action.yml` `runs.main`                        | checks the inputs → acquire → poll → on ACQUIRED: sets environment variables and outputs, starts the heartbeat process, ends. Withdraws the request if it fails or is cancelled before the hand-over |
 | heartbeat process          | detached Node process started by the lock step  | a heartbeat every 10 s; writes its log and status under `$RUNNER_TEMP`                                                                                      |
-| release sub-action         | `release/action.yml`                            | checks the state, sends the release (retrying transient failures), then stops the heartbeat process. If the release never gets through, stops it and fails |
-| post                       | `action.yml` `runs.post` (`post-if: always()`)  | **never releases.** Stops the heartbeat process if it still runs (→ STALE); withdraws a request not yet handed over; fails the step if a held lock was not released; writes the job summary |
+| release sub-action         | `release/action.yml`                            | optional, to release before the end of the job: checks the state, sends the release (retrying transient failures), then stops the heartbeat process. If the release never gets through, stops it and fails |
+| post                       | `action.yml` `runs.post` (`post-if: always()`)  | at the end of the job. A held lock: if the job succeeded, released as by the release step; otherwise **not released**: stops the heartbeat process (→ STALE) and warns. Withdraws a request not yet handed over; writes the job summary |
 
-The release step sends the release first and stops the heartbeats afterwards,
-so the lease cannot go STALE while a release is being retried through a short
-network outage.
+The release step (and the post step when it releases) sends the release first
+and stops the heartbeats afterwards, so the lease cannot go STALE while a
+release is being retried through a short network outage.
 
 **Why a separate process:** a JavaScript action's process ends with its step,
 but the steps that use the lock come later. Heartbeats across steps need a
@@ -274,14 +317,18 @@ sequenceDiagram
     loop every 10 s
         D->>S: POST /lease/{lockId}/heartbeat
     end
-    alt all later steps succeed
+    alt the release step runs
         R->>S: GET /acquire/{lockId}/ (not STALE?)
         R->>S: POST /lease/{lockId}/release
         R->>D: stop file, wait for stoppedAt
         P->>P: already released, job summary
-    else a step fails or the job is cancelled (no release step)
+    else no release step, the job succeeds
+        P->>S: GET /acquire/{lockId}/ (not STALE?)
+        P->>S: POST /lease/{lockId}/release
+        P->>D: stop file, wait for stoppedAt
+    else a step fails or the job is cancelled while held
         P->>D: stop file (no release)
-        P->>P: fail the step: lock not released
+        P->>P: warning: lock not released
         Note over S: STALE about 60 s after the last heartbeat, then an administrator checks and releases
     end
 ```
@@ -298,8 +345,9 @@ The state file holds the stage (`enqueued`, `held`, `skipped`, `released`,
 `withdrawn`, `stale`), the heartbeat process's PID and files, when the lock was
 acquired, the `GITHUB_ACTION` of the step that wrote it, and why the release
 step failed if it did. `saveState` holds only the lockId and the state file's
-path. `stale` is the stage of a lease the release step found STALE and left
-alone. The heartbeat process writes its own status
+path. `stale` is the stage of a lease the release step (or the post step) found
+STALE and left alone. After a failed release step the post step does not try
+again. The heartbeat process writes its own status
 (`<lockId>.heartbeat.json`).
 
 - **If the saved state does not reach the post step** (for example the lock
@@ -329,6 +377,9 @@ Input names are kebab-case, as is usual for GitHub Actions.
 
 Only the token is never read from the environment: in a job-level `env:` it
 would be visible to every step, third-party actions included.
+
+One more input is internal: `job-status`, default `${{ job.status }}`, read
+only by the post step (§4.1). Workflows do not set it.
 
 ### 5.2 Lock request
 
@@ -407,6 +458,9 @@ combination of the inputs.
 | `lock-id`                           | yes      | the lock step's `lock-id` output      |
 | `server-url` / `username` / `token` | yes      | as in §5.1, with the same fallbacks   |
 
+- Optional: it releases before the end of the job (§4.1). The post step uses
+  the same code (`releaseLock`) when it releases at the end of a successful
+  job, so what follows applies to it too.
 - A `skipped` lock: nothing to do, success (so the SKIPPED lockId can be
   passed as is).
 - First it checks the state: STALE → fails without releasing (§4.1). FAILED
@@ -425,9 +479,11 @@ combination of the inputs.
 - Lock step: the request, the lockId, state changes; the elapsed time every
   60 s while waiting (not every poll).
 - Release step: how long the lock was held, heartbeat counts.
-- Post step: for a lease left unreleased, an error with the lockId, the
-  resources, when it will become STALE and that an administrator must release
-  it; warnings from the heartbeat log; a table in the job summary.
+- Post step: when it releases, the same lines as the release step; for a lease
+  left unreleased, a warning with the lockId, the resources, why (the job
+  failed or was cancelled, or the release step failed), when it will become
+  STALE and that an administrator must release it; warnings from the
+  heartbeat log; a table in the job summary.
 
 ## 6. Failure handling
 
@@ -450,9 +506,9 @@ the differences are deliberate.
 | heartbeat answers 410 (STALE / NOT_FOUND)         | warns, continues                    | stops sending and records it; release / post report it. Nothing comes back from STALE                                                               |
 | cancelled while waiting                           | `stop()` releases                   | the lock step withdraws on the runner's signal (it has about 10 s, 7 s on Windows); the post step withdraws again (idempotent)                       |
 | lock step fails before the hand-over              | does not release                    | withdraws the request (not held yet, §4.1)                                                                                                          |
-| **a step fails or the job is cancelled while held** | **releases at the end of the block** | **does not release.** Post stops the heartbeats; STALE about 60 s later (§4.1, deliberate)                                                        |
-| no release step in the workflow                   | —                                   | post stops the heartbeats and fails the step → STALE                                                                                                |
-| release fails                                     | warns                               | the release step retries (heartbeats continue); if it never gets through, it stops the heartbeats and fails → STALE                                 |
+| **a step fails or the job is cancelled while held** | **releases at the end of the block** | **does not release.** Post stops the heartbeats and warns; STALE about 60 s later (§4.1, deliberate)                                              |
+| no release step, the job succeeds                 | releases at the end of the block    | post releases at the end of the job, as the release step would                                                                                      |
+| release fails                                     | warns                               | the release step (or post) retries (heartbeats continue); if it never gets through, it stops the heartbeats and fails → STALE                      |
 | the runner disappears                             | —                                   | nothing can be done: a QUEUED request stays until its allocation deadline; a held lease goes STALE after about 60 s                                 |
 
 **Against a disappearing runner**, set `timeout-for-allocate-resource`: a
@@ -463,8 +519,10 @@ any failure while holding.
 
 - **A lock lives within one job.** Jobs run on different runners; lock in each
   job that needs it.
-- **Put the release step after every step that needs the lock.** Without an
-  `if:` it does not run after a failure, and the lease goes STALE (§4.1).
+- **Put the release step right after the last step that needs the lock.**
+  Without it the lock is held to the end of the job, and a failure anywhere
+  before then leaves the lease STALE. Without an `if:` it does not run after a
+  failure, and the lease goes STALE (§4.1).
 - **skip-if-locked:** the lock step succeeds when SKIPPED; guard later steps
   with `if: steps.lock.outputs.acquired == 'true'`. The release step accepts
   the SKIPPED lockId.
@@ -472,8 +530,11 @@ any failure while holding.
   acquired.** Do not use them for steps that need the lock.
 - **Locking the same resource twice in one job makes the second request wait
   for the first** (there is no `shareId`). Set a timeout.
-- **Several locks:** call the action several times, with a release step per
-  lock and a different `variable` each.
+- **Several locks:** call the action several times, with a different
+  `variable` each, and a release step per lock. Left to the post steps, they
+  run in reverse order, and one that fails (a STALE lease, an unreachable
+  server) makes the ones after it see a failed job and leave their locks
+  STALE.
 - **Waiting counts towards billing and the job's time limit** (6 h on
   GitHub-hosted runners). `timeout-for-allocate-resource` ends the wait with a
   clear `LOCK_WAIT_TIMEOUT`; a step `timeout-minutes` works too (the request is
@@ -504,12 +565,12 @@ any failure while holding.
 ```
 .
 ├── action.yml                 # lock step (main + post)
-├── release/action.yml         # release step (required); runs.main is ../dist/release.js
+├── release/action.yml         # release step (optional); runs.main is ../dist/release.js
 ├── src/
 │   ├── entry/                 # bundle entry points (main / post / release / heartbeat)
 │   ├── main.ts                # lock step: acquire → hand over; withdraw on failure
-│   ├── post.ts                # post step: what to do per stage
-│   ├── release.ts             # release sub-action
+│   ├── post.ts                # post step: release on success, else STALE; withdraw
+│   ├── release.ts             # release sub-action, and the release the post step uses
 │   ├── heartbeat.ts           # the heartbeat loop
 │   ├── daemon.ts              # starting and stopping the heartbeat process
 │   ├── client.ts              # REST client (like the plugin's RemoteApiClient)
@@ -558,7 +619,7 @@ Found while reading the plugin's code; not yet reported upstream.
 
 | Date       | Decision                                                                                                       |
 | ---------- | -------------------------------------------------------------------------------------------------------------- |
-| 2026-11-24 | The release step is required; the post step never releases; a failure while holding ends in STALE (§4.1)      |
+| 2026-11-24 | The release step is required; the post step never releases; a failure while holding ends in STALE (§4.1). Replaced on 2026-11-28 |
 | 2026-11-25 | Input names are kebab-case                                                                                     |
 | 2026-11-25 | An empty `reason` is filled in (§5.2)                                                                          |
 | 2026-11-25 | No wrapping mode in this version (§11)                                                                         |
@@ -566,6 +627,7 @@ Found while reading the plugin's code; not yet reported upstream.
 | 2026-11-25 | The release step checks the state first and does not release a STALE lease (§4.1)                             |
 | 2026-11-25 | Requests not yet handed over are withdrawn (§4.1)                                                              |
 | 2026-11-26 | Property values are not masked (§5.3)                                                                          |
+| 2026-11-28 | The post step releases a held lock at the end of a job that succeeded (`job.status` through an input default); after a failure it leaves the lease STALE and only warns. The release step is optional (§4.1) |
 | open       | Where to publish: the GitHub Marketplace from this repository, or a proposal to jenkinsci                      |
 
 ## 13. References

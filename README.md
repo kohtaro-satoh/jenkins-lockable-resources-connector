@@ -53,7 +53,8 @@ jobs:
 
       - run: ./flash.sh "$PLC0" # holds the lock
 
-      # Required. Without it the lock is not released (see below).
+      # Recommended: release as soon as the job is done with the resources.
+      # Without it, the lock is held until the end of the job (see below).
       - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@<commit-sha>
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -68,25 +69,108 @@ server. The token is the exception: it is only read from the `token` input, so
 it never sits in a job-level `env:` where every step (third-party actions
 included) could read it.
 
-### What happens when a job fails
+### When the lock is released
 
-**Only the release step frees a lock.** If a step fails, or the job is
-cancelled, while the lock is held, the release step does not run, and the
-action's post step stops the heartbeats **without releasing**. About 60 s later
-Jenkins marks the lease **STALE** and keeps the resources until an
-administrator has checked them and releases the lease on the Jenkins page.
-Nobody knows what state a failed job left the hardware in, so a person looks
-before the next job gets it.
+| What happens in the job                                       | The held lock                                                                                          |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The release step runs                                         | Released there. The later steps run without the lock.                                                  |
+| No release step (or not reached yet), and the job succeeds    | Released by the action's post step at the end of the job.                                              |
+| A step fails, or the job is cancelled, while the lock is held | **Not released.** The heartbeats stop; about 60 s later Jenkins marks the lease **STALE** (see below). |
+
+**A failure leaves the resources for a person to check.** Nobody knows what
+state a failed job left the hardware in, so the post step stops the heartbeats
+without releasing, and Jenkins keeps the resources until an administrator has
+checked them and releases the lease on the Jenkins page. The job has already
+failed, so the post step does not fail it again; it names the lock in a warning
+and in the job summary.
+
+What counts is the job's status when the post step runs:
+
+- A failed step whose `continue-on-error` is `true` does not fail the job, so
+  the lock is released.
+- Any other failure before the end of the job counts, even in a step that has
+  nothing to do with the resources (an upload of reports, say), unless the
+  release step has already run. That is why the release step right after the
+  work is recommended.
+- With several locks, the post steps run in reverse order. If one of them fails
+  (it found its lease STALE, or could not reach the server), the post steps
+  after it see a failed job and leave their locks STALE too. Release steps
+  avoid that as well.
 
 This differs from Jenkins `lock()`, which releases when its block ends, even on
 failure. To get that behaviour, run the release step with `if: always()`. Do
 this only where the resources need no checking after a failure.
 
-The release step also refuses to release a lease that is already STALE (its
-heartbeats were missing for 60 s while the job ran) and fails instead.
+Neither the release step nor the post step releases a lease that is already
+STALE (its heartbeats were missing for 60 s while the job ran): they fail
+instead.
 
 A request still waiting in the queue when the job fails or is cancelled is
 withdrawn, since no step has touched the resources yet.
+
+### Keep the lock short
+
+The resources are shared with other workflows and with Jenkins pipelines, so
+every minute a job holds them is a minute others wait. A good design keeps the
+job that locks them down to the work that really needs them:
+
+- **Do everything else in other jobs.** Build, unit tests and packaging go in an
+  earlier job (`needs:`) that hands its results over as an artifact; reports,
+  uploads and notifications go in a later job, or after the release step.
+- **Lock late.** Checkout, tool set-up and downloads come before the lock step.
+- **Release early.** Put the release step right after the last step that uses
+  the resources. The steps after it do not hold the lock, and a failure there
+  no longer leaves the lease STALE.
+- **Bound the time.** Set `timeout-for-allocate-resource` for the wait, and
+  `timeout-minutes` on the steps that use the resources, so that a hung step
+  does not hold them for hours.
+
+```yaml
+jobs:
+  build: # no lock needed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make firmware
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware
+          path: out/firmware.bin
+
+  flash:
+    needs: build
+    runs-on: [self-hosted, lab]
+    env:
+      LOCKABLE_RESOURCES_SERVER_URL: ${{ vars.LOCKABLE_RESOURCES_SERVER_URL }}
+      LOCKABLE_RESOURCES_USERNAME: ${{ vars.LOCKABLE_RESOURCES_USERNAME }}
+    steps:
+      - uses: actions/checkout@v7 # before the lock
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware
+
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+        id: lock
+        with:
+          token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
+          label: plc
+          quantity: 1
+          variable: PLC
+          timeout-for-allocate-resource: 30
+      - run: ./flash.sh "$PLC0" firmware.bin
+        timeout-minutes: 10
+      - run: ./test-on-device.sh "$PLC0"
+        timeout-minutes: 30
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@<commit-sha>
+        with:
+          token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
+          lock-id: ${{ steps.lock.outputs.lock-id }}
+
+      - uses: actions/upload-artifact@v7 # after the release
+        with:
+          name: device-logs
+          path: logs/
+```
 
 ### skip-if-locked
 
@@ -105,13 +189,14 @@ withdrawn, since no step has touched the resources yet.
     lock-id: ${{ steps.lock.outputs.lock-id }}
 ```
 
-The step succeeds with `acquired=false` when the resource is busy; the release
-step accepts that lock ID and does nothing.
+The step succeeds with `acquired=false` when the resource is busy. Nothing is
+held then: the release step accepts that lock ID and does nothing, and so does
+the post step.
 
 ### Several locks
 
-Call the action once per lock, each with its own `id`, `variable` and release
-step:
+Call the action once per lock, each with its own `id` and `variable`, and
+release each lock with its own release step:
 
 ```yaml
 - uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
@@ -171,6 +256,9 @@ Choice values are not case sensitive (`random` works too).
 The release step (`/release`) takes `lock-id` and the same `server-url`,
 `username` and `token`.
 
+The lock step also has an internal input, `job-status`, that tells its post
+step whether the job succeeded. Do not set it.
+
 The action checks types and formats only. Whether a combination makes sense
 (`resource` with `label`, `priority` with `inverse-precedence`, nothing to
 lock) is decided by the server, which answers with the same message as a local
@@ -207,10 +295,11 @@ included. They are not masked, so keep secrets out of resource properties.
 ## Limits
 
 - A lock is valid within one job (one entry under `jobs:`).
-  - The heartbeats stop automatically when the job ends. If the job has not
-    run the release step by then, the lease becomes STALE.
+  - It ends with the job at the latest: released if the job succeeded, left
+    STALE if it failed or was cancelled.
   - Put all the steps that need to hold the locked resources without a break
-    into one job.
+    into one job, and nothing else (see
+    [Keep the lock short](#keep-the-lock-short)).
 - Some `lock()` parameters have no input here, because the remote API does not
   take them: `serverId` (all locks go to the one configured server, as in
   delegated mode), `shareId`, and, since 1611, `candidates`, `onReleaseDelay`
@@ -227,8 +316,8 @@ included. They are not masked, so keep secrets out of resource properties.
 | "The server redirected"                        | `server-url` is not the final URL (for example `http://` redirected to `https://`)          |
 | `LOCK_WAIT_TIMEOUT`                            | `timeout-for-allocate-resource` expired before the resources were free                      |
 | "not accepting new acquire requests" (503)     | the server is paused for maintenance; the action waits until it resumes or the timeout      |
-| "is STALE on the server" from the release step | heartbeats were missing for 60 s; an administrator must check and release the lease         |
-| the post step fails: lock not released         | the release step did not run; the lease becomes STALE (see above)                           |
+| "is STALE on the server"                       | heartbeats were missing for 60 s; an administrator must check and release the lease         |
+| warning "was not released because the job ..." | a step failed or the job was cancelled while holding; the lease becomes STALE (see above)   |
 | empty `token`                                  | secrets are not passed to pull requests from forks                                          |
 
 ## Security
@@ -248,9 +337,12 @@ The lock step enqueues the request, polls every 3 s until it is granted, then
 starts a detached heartbeat process (one heartbeat every 10 s) that outlives
 the step, exports the environment variables and ends. The release step checks
 that the lease is not STALE, sends the release, retrying for about 60 s while
-heartbeats continue, and then stops the heartbeat process. The post step stops
-the heartbeat process if it is still running and withdraws a request that was
-never handed over.
+heartbeats continue, and then stops the heartbeat process. At the end of the
+job, the post step does the same for a lock still held if the job succeeded;
+otherwise it only stops the heartbeat process. It learns the job's status from
+the internal `job-status` input, whose default is `${{ job.status }}`: the
+runner evaluates it again for the post step. The post step also withdraws a
+request that was never handed over.
 
 - [docs/design.md](docs/design.md): the design and the reasons behind it
 - [docs/testing.md](docs/testing.md): unit, integration, runner-behaviour and

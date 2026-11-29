@@ -22,8 +22,10 @@
   意図した 2 つの違い（`priority`、`reason`）には専用のケースがある。
 - **取得の状態機械**（`session.ts`）: QUEUED → ACQUIRED、SKIPPED、FAILED、503 の再送とその期限、404 / 410、
   ポーリングの失敗が 19 回続いても続行し 20 回で失敗すること、待機中のキャンセル。
-- **post ステップ**: 段階ごとに、取り下げる（`enqueued`）、heartbeat を止めて失敗にする（`held`）、何もしない
-  （`released`、`skipped`、`withdrawn`）に分かれること。`held` で release を送らないことは単独のテストにしている。
+- **post ステップ**: 段階とジョブの状態ごとに、取り下げる（`enqueued`）、release ステップと同じ確認と再送で解放する
+  （`held` でジョブが `success`）、heartbeat を止めて警告だけ出す（`held` でそれ以外のジョブの状態。空や想定外の値、
+  release ステップが失敗した後も含む）、何もしない（`released`、`skipped`、`withdrawn`）に分かれること。
+  そうした `held` に release を送らないことは単独のテストにしている。
 - **release ステップ**: 状態の確認（STALE、解放済み、記録なし）、上限までの再送、成功時と諦めたときに heartbeat を止めること。
 - **入力**: 型のエラー、`GITHUB_` / `RUNNER_` で始まる `variable`、`extra` の未知のキー、空の token。
 - **heartbeat プロセス**: 停止ファイル、状態ファイルの見張り、シグナル、送信中の heartbeat の打ち切り、
@@ -37,10 +39,12 @@ QUEUED からの遷移、終端状態、404 / 410、連続した失敗、任意�
 クライアント側の間隔は `LOCKABLE_RESOURCES_TEST_TIME_SCALE`（0 より大きく 1 以下）で縮めて速く回す。
 
 - ロック → heartbeat プロセス → release → post: heartbeat が届き続け、release の後に止まり、release はちょうど 1 回届く。
-- 失敗したジョブ: ロック → heartbeat プロセス → post（release ステップなし）。post が heartbeat を止め、
-  **release は 1 回も届かない**。
+- release ステップの無い成功ジョブ: ロック → heartbeat プロセス → post（ジョブの状態 `success`）。post が解放し、
+  release はちょうど 1 回届き、heartbeat は止まる。
+- 失敗・キャンセルしたジョブ: ロック → heartbeat プロセス → post（release ステップなし）。post が heartbeat を止め、
+  警告を出して成功し、**release は 1 回も届かない**。
 - 保存した状態が届かなくても post がロックを見つける、skip、待機中のキャンセル、拒否された要求、
-  受付停止中のサーバ（503）、release ステップが解放してはならない STALE の lease。
+  受付停止中のサーバ（503）、release ステップも成功したジョブの post ステップも解放してはならない STALE の lease。
 
 CI はこれを ubuntu、windows、macos で回す。
 
@@ -50,7 +54,8 @@ CI はこれを ubuntu、windows、macos で回す。
 （`.github/poc/m0-probe`）を `m0-poc.yml` と `m0-poc-cancel.yml` で手動で走らせ、GitHub ホストランナーの
 ubuntu、windows、macos で確かめた（[run 45711891191](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45711891191)、
 [run 45711909304](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45711909304)、2026-11-26）。
-6 つの前提はすべて成り立った。
+6 つの前提はすべて成り立った。成功時に post ステップが解放するようにしたとき項目 7 を加え
+（[run 46149306397](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46149306397)、[run 46149308830](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46149308830)、2026-11-28）、これも成り立った。
 
 | 前提                                                                          | 結果                                                                                                                                                         |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -60,6 +65,7 @@ ubuntu、windows、macos で確かめた（[run 45711891191](https://github.com/
 | 4. `runs.using: node24` が動く                                                | すべてのジョブが Node 24 で動いた                                                                                                                            |
 | 5. container ジョブ                                                           | プロセスは後続ステップでも生きていた。コンテナの中には `RUNNER_TRACKING_ID` が無いので孤児の片付けは効かないが、ジョブの終わりにコンテナごと消される         |
 | 6. composite action の中で使った JavaScript action の post が走る             | 3 OS とも走った                                                                                                                                              |
+| 7. 既定値が `${{ job.status }}` の入力から、post ステップがジョブの状態を読める | 23 ケースすべて想定どおり。main はいつも `success` を読んだ。post は、成功したジョブ（3 OS、container、composite）、`continue-on-error` のステップの失敗、内側のステップが失敗した `continue-on-error` 付きの composite のステップで `success`、ステップの失敗（3 OS、container）、ステップのタイムアウト、composite の中や後での失敗、先に走った post ステップの失敗で `failure`、run のキャンセル（3 OS、composite）とジョブのタイムアウトで `cancelled` を読んだ |
 
 あわせて分かったこと:
 
@@ -68,6 +74,9 @@ ubuntu、windows、macos で確かめた（[run 45711891191](https://github.com/
 - `POST /acquire/` の応答待ち（最大 5 秒）の最中にキャンセルされると、Windows では 7 秒に収まらないことがある。
   そのときは post ステップが取り下げる。
 - `GITHUB_ACTION` は main と post で同じだった。保存した状態は、main が殺された場合も含めていつも post に届いた。
+- post ステップは逆順に走り、失敗した post ステップはその後の post ステップから見て失敗に数えられる
+  （項目 7 の `status-post-chain`）。
+- ロックのステップのログの見出しには、入力として `job-status: success` が出る。既定値は main でも評価されるためである。
 - self-hosted runner は確かめていない。`node24` に対応しているかはランナーの版による。
 
 ## 4. E2E テスト
@@ -152,16 +161,17 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 | E06p | 3 つ目のジョブが保持している間に priority 0、続いて priority 10 が要求する                   | priority 10 が先に取れる                                                                                                   | ubuntu ×3                  | 並列   |
 | E07  | Jenkins パイプラインが持つリソースを Action が待つ。逆も                                     | 両者で 1 つのキュー、順序どおり（監査ログ）                                                                                | ubuntu                     | 並列   |
 | E08  | 待機中のロックのステップを `timeout-minutes` で打ち切る                                      | ロックのステップがランナーのシグナルで取り下げ、post より前にキューが空になっている                                        | ubuntu、windows、macos     | 並列   |
-| E09  | 保持中に後続ステップが失敗する                                                               | 解放されず、ジョブの後に STALE                                                                                             | ubuntu                     | 並列   |
+| E09  | 保持中に後続ステップが失敗する                                                               | 解放されない。post ステップは警告を出して成功する。ジョブの後に STALE | ubuntu                     | 並列   |
 | E10  | 保持中に 75 秒かかる後続ステップ                                                             | STALE にならない（heartbeat が lease を保つ）                                                                              | ubuntu、windows、macos     | 並列   |
-| E11  | release ステップの無い成功ジョブ                                                             | post ステップがジョブを失敗にし、STALE                                                                                     | ubuntu                     | 並列   |
+| E11  | release ステップの無い成功ジョブ                                                             | ジョブの終わりに post ステップが解放する。ジョブは成功する | ubuntu                     | 並列   |
 | E12  | 新規要求の受付を止め、30 秒後に再開する                                                      | ロックのステップは 503 の間待ち、再開後に取れる                                                                            | ubuntu                     | 単独   |
 | E13  | 公開されていないリソース、誤った token、RemoteUse の無いユーザー、`http://` の URL（転送される）、誤ったコンテキストパス | 404 / 401 / 403 / リダイレクト / 404 で、それぞれすぐに、ヒント付きで失敗する                               | ubuntu                     | 並列   |
 | E14  | —                                                                                            | E01、E02、E08、E10 を 3 OS で回すことで兼ねる                                                                              | —                          | —      |
-| E15  | 保持中の後続ステップを `timeout-minutes` で打ち切る                                          | E09 と同じく解放されず STALE                                                                                               | ubuntu                     | 並列   |
+| E15  | 保持中の後続ステップを `timeout-minutes` で打ち切る                                          | E09 と同じく解放されず、警告。STALE | ubuntu                     | 並列   |
 | E16  | release ステップに `if: always()`、後続ステップが失敗                                        | 解放され FREE                                                                                                              | ubuntu                     | 並列   |
 | E17  | heartbeat プロセスを殺し、70 秒後に release                                                  | release ステップが STALE を見つけ、解放せずに失敗する                                                                      | ubuntu                     | 並列   |
 | E18  | ランナーからサーバへの通信を止める（iptables）: 保持中に 30 秒、release 中に 15 秒          | heartbeat の失敗は記録されるが lease は生き残る。release は再送して成功する                                                | ubuntu                     | 並列   |
+| E19  | E17 と同じだが release ステップが無い: lease が STALE のまま全ステップが成功する | post ステップが STALE を見つけ、解放せずに失敗する | ubuntu | 並列 |
 
 対象外: priority 以外の並び順（サーバの責任で、プラグインのテストが持つ）、Jenkins の再起動をまたぐ挙動
 （リモートの記録はメモリにあり、プラグインの設計として消える）、self-hosted runner（公開リポジトリに self-hosted runner を
@@ -171,11 +181,15 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | プラグイン                    | run                                                                                                           | 判定    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61（最新）   | [45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249) | 77 / 77 |
-| 1560.va_b_cd589f23eb_         | [45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311) | 77 / 77 |
+| 1611.vd91dca_329d61（最新）   | [46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714) | 84 / 84 |
+| 1560.va_b_cd589f23eb_         | [46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687) | 84 / 84 |
 
-（2026-11-26）1 run は約 3 分。どちらの版でも、監査ログに二重に保持されたリソースは無く（31 リソース、76 イベント）、
-priority の順と Jenkins / Actions の順も期待どおりだった。
+（2026-11-29。成功時に post ステップが解放する版で、E19 を含む）1 run は約 3 分。どちらの版でも、監査ログに二重に保持されたリソースは無く（31 リソース、78 イベント）、
+priority の順と Jenkins / Actions の順も期待どおりだった。E09、E15、E17、E19 の lease は
+STALE で、E11（post ステップが解放）と E16 の lease は解放されていた（`FAILED`/`RELEASED`、またはもう消えている）。
+
+この変更の前（2026-11-26、E01〜E18）は、同じワークフローが 1611（[45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249)）と
+1560（[45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)）で 77 / 77 だった。
 
 途中で分かったこと:
 

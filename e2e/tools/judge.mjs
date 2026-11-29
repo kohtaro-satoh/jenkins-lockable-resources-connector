@@ -94,16 +94,34 @@ const EXPECTED = [
     steps: {
       'E09 fail on purpose': 'failure',
       'E09 release (skipped)': 'skipped',
-      'Post E09 lock': 'failure'
-    }
+      // The job has already failed: the post step only warns.
+      'Post E09 lock': 'success'
+    },
+    logs: [
+      {
+        what: 'E09: post leaves the lease STALE (job failed)',
+        from: 'E09-post',
+        to: 'E09-end',
+        includes: [/was not released because the job failed/],
+        excludes: [/Released lock/, /The job succeeded/]
+      }
+    ]
   },
   {
     job: 'E11',
-    conclusion: 'failure',
     steps: {
       'E11 work, no release step': 'success',
-      'Post E11 lock': 'failure'
-    }
+      'Post E11 lock': 'success'
+    },
+    logs: [
+      {
+        what: 'E11: post releases the lock (job succeeded)',
+        from: 'E11-post',
+        to: 'E11-end',
+        includes: [/The job succeeded; releasing lock/, /Released lock/],
+        excludes: [/was not released/]
+      }
+    ]
   },
   {
     job: 'E15',
@@ -111,8 +129,17 @@ const EXPECTED = [
     steps: {
       'E15 held step times out': 'failure',
       'E15 release (skipped)': 'skipped',
-      'Post E15 lock': 'failure'
-    }
+      'Post E15 lock': 'success'
+    },
+    logs: [
+      {
+        what: 'E15: post leaves the lease STALE (step timed out)',
+        from: 'E15-post',
+        to: 'E15-end',
+        includes: [/was not released because the job failed/],
+        excludes: [/Released lock/]
+      }
+    ]
   },
   {
     job: 'E16',
@@ -139,6 +166,26 @@ const EXPECTED = [
         from: 'E17-release',
         to: 'E17-release-end',
         includes: [/is STALE on the server/]
+      }
+    ]
+  },
+  {
+    job: 'E19',
+    conclusion: 'failure',
+    steps: {
+      'E19 wait for STALE': 'success',
+      'Post E19 lock': 'failure'
+    },
+    logs: [
+      {
+        what: 'E19: post refuses to release a STALE lease (job succeeded)',
+        from: 'E19-post',
+        to: 'E19-end',
+        includes: [
+          /The job succeeded; releasing lock/,
+          /is STALE on the server/
+        ],
+        excludes: [/Released lock/]
       }
     ]
   },
