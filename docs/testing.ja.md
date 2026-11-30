@@ -182,19 +182,22 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 ### 4.4 結果
 
-_以下は 2026-12-01 の変更（post ステップがジョブの成否にかかわらず解放する、E20 の追加）より前の結果。再実行待ち。_
-
 | プラグイン                    | run                                                                                                           | 判定    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61（最新）   | [46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714) | 84 / 84 |
-| 1560.va_b_cd589f23eb_         | [46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687) | 84 / 84 |
+| 1611.vd91dca_329d61（最新）   | [46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739) | 88 / 88 |
+| 1560.va_b_cd589f23eb_         | [46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278) | 88 / 88 |
 
-（2026-11-29。成功時に post ステップが解放する版で、E19 を含む）1 run は約 3 分。どちらの版でも、監査ログに二重に保持されたリソースは無く（31 リソース、78 イベント）、
-priority の順と Jenkins / Actions の順も期待どおりだった。E09、E15、E17、E19 の lease は
-STALE で、E11（post ステップが解放）と E16 の lease は解放されていた（`FAILED`/`RELEASED`、またはもう消えている）。
+（2026-12-01。post ステップがジョブの成否にかかわらず解放する版で、E01〜E20）1 run は約 3 分。どちらの版でも、
+監査ログに二重に保持されたリソースは無く（31 リソース、80 イベント）、priority の順と Jenkins / Actions の順も期待どおりだった。
+E09、E11、E15、E16、E17、E19 の lease は解放されていた（`FAILED`/`RELEASED`。E17 と E19 は STALE になってから）。
+STALE のまま残ったのは E20 だけで、管理者役のステップが解放した。
 
-この変更の前（2026-11-26、E01〜E18）は、同じワークフローが 1611（[45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249)）と
-1560（[45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)）で 77 / 77 だった。
+同じワークフローの以前の結果:
+
+- 2026-11-29、成功時だけ post ステップが解放し、失敗は STALE に残す版（E01〜E19）: 1611（[46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714)）と
+  1560（[46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687)）で 84 / 84。
+- 2026-11-26、release ステップが必須の版（E01〜E18）: 1611（[45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249)）と
+  1560（[45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)）で 77 / 77。
 
 途中で分かったこと:
 

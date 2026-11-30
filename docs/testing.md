@@ -218,24 +218,25 @@ self-hosted runner on a public repository is a risk, so none is attached).
 
 ### 4.4 Results
 
-_The results below are from before the 2026-12-01 change (the post step
-releasing whatever the job's outcome, E20); a new run is pending._
-
 | Plugin                        | Run                                                                                                           | Judge   |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61 (latest)  | [46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714) | 84 / 84 |
-| 1560.va_b_cd589f23eb_         | [46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687) | 84 / 84 |
+| 1611.vd91dca_329d61 (latest)  | [46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739) | 88 / 88 |
+| 1560.va_b_cd589f23eb_         | [46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278) | 88 / 88 |
 
-(2026-11-29, with the post step releasing on success, E19 included.) A run
-takes about 3 minutes. On both versions the audit trail
-showed no resource held twice (78 events on 31 resources), and the priority
-and Jenkins/Actions orders were as expected. The leases of E09, E15, E17 and E19
-were STALE, and those of E11 (released by the post step) and E16 were released
-(`FAILED`/`RELEASED`, or already gone).
+(2026-12-01, with the post step releasing whatever the job's outcome, E01–E20.)
+A run takes about 3 minutes. On both versions the audit trail showed no
+resource held twice (80 events on 31 resources), and the priority and
+Jenkins/Actions orders were as expected. The leases of E09, E11, E15, E16, E17
+and E19 were released (`FAILED`/`RELEASED`), E17's and E19's after going
+STALE; only E20's was left STALE, and the administrator step released it.
 
-Before that change (2026-11-26, E01–E18) the same workflow passed 77 / 77 on
-1611 ([45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249))
-and 1560 ([45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)).
+Earlier runs of the same workflow:
+
+- 2026-11-29, the post step releasing only on success, failures left STALE
+  (E01–E19): 84 / 84 on 1611 ([46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714)) and 1560
+  ([46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687)).
+- 2026-11-26, the release step required (E01–E18): 77 / 77 on 1611
+  ([45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249)) and 1560 ([45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)).
 
 Learned on the way:
 
