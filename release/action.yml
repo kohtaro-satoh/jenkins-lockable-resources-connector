@@ -2,7 +2,7 @@ name: Jenkins Lockable Resources Connector - release
 description: >-
   Release a lock taken by kohtaro-satoh/jenkins-lockable-resources-connector
   as soon as the job is done with the resources. Optional: without it, the
-  lock is released at the end of the job if the job succeeded.
+  lock is released at the end of the job.
 author: kohtaro-satoh
 branding:
   icon: unlock

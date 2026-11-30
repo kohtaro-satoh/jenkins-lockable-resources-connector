@@ -30959,20 +30959,7 @@ async function withRetry(fn, o) {
     }
 }
 
-/**
- * Releasing a held lock (docs/design.md §4.1, §5.4): the release sub-action
- * (release/action.yml), and the lock step's post at the end of a job that
- * succeeded (src/post.ts). Both go through releaseLock.
- *
- * Order: check the lease, send release (retrying transient failures while the
- * daemon keeps heartbeating), and only then stop the daemon, so a short
- * network outage during the release cannot let the lease go STALE.
- *
- * A STALE lease is not released (docs/design.md §4.1): the server would allow it, but
- * STALE means heartbeats were missing while the job ran, so an administrator
- * should look at the resources first, just as for a failed job.
- */
-const STALE_CONSEQUENCE = 'Heartbeats have stopped; the server marks the lease STALE about 60 s after the last heartbeat and keeps the resources until an administrator checks them and releases the lease in Jenkins.';
+const NOT_RELEASED_CONSEQUENCE = 'Heartbeats have stopped, so the server marks the lease STALE about 60 s after the last one and keeps the resources until an administrator releases the lease in Jenkins.';
 async function runRelease(d) {
     let inputs;
     try {
@@ -31000,10 +30987,6 @@ async function runRelease(d) {
         d.io.info(`Lock ${lockId} is ${state.stage}; nothing to release.`);
         return;
     }
-    else if (state.stage === 'stale') {
-        d.io.setFailed(staleMessage(lockId, state));
-        return;
-    }
     const outcome = await releaseLock({
         io: d.io,
         clock: d.clock,
@@ -31014,74 +30997,42 @@ async function runRelease(d) {
         file,
         state
     });
-    if (outcome.result === 'stale' || outcome.result === 'failed') {
-        d.io.setFailed(outcome.message);
+    if (outcome.result === 'failed') {
+        // Not a failure of the step: the job's own work went fine, and what is
+        // left (the server, the network) is not the workflow's to fix.
+        d.io.warning(state
+            ? `${outcome.message} Heartbeats have stopped; the lock step's post step tries the release again at the end of the job.`
+            : `${outcome.message} ${NOT_RELEASED_CONSEQUENCE}`);
     }
 }
 /**
- * Checks the lease and releases it. Logs, records the outcome in the state
- * file and stops the daemon; the caller decides whether a stale or failed
- * outcome fails the step.
+ * Releases the lock. Logs, records the outcome in the state file and stops
+ * the daemon. When the release did not get through, the caller warns, adding
+ * what happens next.
  */
 async function releaseLock(c) {
     const { io, lockId, state, file } = c;
     const what = describeLock(lockId, state);
-    const retry = {
-        attempts: MAX_RELEASE_ATTEMPTS,
-        intervalMs: c.timing.releaseRetryIntervalMs,
-        clock: c.clock,
-        log: io
-    };
     const stopDaemon = async (reason) => state?.daemon
         ? await c.daemon.stop(state.daemon, reason, DAEMON_STOP_TIMEOUT_MS)
         : undefined;
-    const fail = async (message) => {
-        const stop = await stopDaemon('release failed');
-        if (state)
-            updateLockState(file, { releaseError: message });
-        reportHeartbeats(io, lockId, stop?.status);
-        return { result: 'failed', message: `${message}. ${STALE_CONSEQUENCE}` };
-    };
-    let status;
-    try {
-        status = await withRetry(() => c.api.status(lockId), {
-            ...retry,
-            what: `Checking lock ${lockId}`
-        });
-    }
-    catch (e) {
-        if (e instanceof RemoteApiError && (e.status === 404 || e.status === 410)) {
-            io.warning(`The server has no record of lock ${lockId} (HTTP ${e.status}); it may have restarted or the record expired. Sending the release anyway.`);
-        }
-        else {
-            return await fail(`Could not check ${what} before releasing it: ${errorMessage(e)}`);
-        }
-    }
-    if (status?.state === 'STALE') {
-        const stop = await stopDaemon('lease is STALE');
-        if (state)
-            updateLockState(file, { stage: 'stale', endedAt: c.clock.now() });
-        reportHeartbeats(io, lockId, stop?.status);
-        return { result: 'stale', message: staleMessage(lockId, state) };
-    }
-    if (status?.state === 'FAILED' && status.errorCode === 'RELEASED') {
-        const stop = await stopDaemon('already released');
-        if (state) {
-            updateLockState(file, { stage: 'released', endedAt: c.clock.now() });
-        }
-        reportHeartbeats(io, lockId, stop?.status);
-        io.warning(`${capitalize(what)} was already released on the server (by an administrator, or by an earlier release).`);
-        return { result: 'already-released' };
-    }
     const releaseStartedAt = c.clock.now();
     try {
         await withRetry(() => c.api.release(lockId), {
-            ...retry,
+            attempts: MAX_RELEASE_ATTEMPTS,
+            intervalMs: c.timing.releaseRetryIntervalMs,
+            clock: c.clock,
+            log: io,
             what: `Release of lock ${lockId}`
         });
     }
     catch (e) {
-        return await fail(`Release of ${what} failed: ${errorMessage(e)}`);
+        const message = `Could not release ${what}: ${errorMessage(e)}.`;
+        const stop = await stopDaemon('release failed');
+        if (state)
+            updateLockState(file, { releaseError: message });
+        reportHeartbeats(io, lockId, stop?.status);
+        return { result: 'failed', message };
     }
     const stop = await stopDaemon('released');
     const endedAt = c.clock.now();
@@ -31105,10 +31056,6 @@ function describeLock(lockId, state) {
         ? `lock ${lockId} (${resources.join(', ')})`
         : `lock ${lockId}`;
 }
-function staleMessage(lockId, state) {
-    return (`${capitalize(describeLock(lockId, state))} is STALE on the server: its heartbeats were missing for 60 s or more while the job ran. ` +
-        'It was not released; an administrator must check the resources and release the lease in Jenkins.');
-}
 /** Heartbeat totals, plus a warning for anything that went wrong (docs/design.md §5.5). */
 function reportHeartbeats(io, lockId, status, 
 /** A LOCK_NOT_FOUND answer at or after this time is expected (lock released). */
@@ -31120,14 +31067,14 @@ releasedFrom) {
         status.terminal === 'LOCK_NOT_FOUND' &&
         (status.terminalAt ?? 0) >= releasedFrom;
     if (status.terminal && !expectedGone) {
-        io.warning(`The server answered ${status.terminal} to a heartbeat for lock ${lockId}; the daemon stopped sending heartbeats.`);
+        const stale = status.terminal === 'LOCK_STALE'
+            ? ' No heartbeat had reached the server for 60 s or more, so it marked the lease STALE; a release from this job still ends it normally.'
+            : '';
+        io.warning(`The server answered ${status.terminal} to a heartbeat for lock ${lockId}; the daemon stopped sending heartbeats.${stale}`);
     }
     else if (status.failCount > 0) {
         io.warning(`${status.failCount} of ${status.attempts} heartbeats for lock ${lockId} failed; last error: ${status.lastError ?? 'unknown'}`);
     }
-}
-function capitalize(text) {
-    return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**

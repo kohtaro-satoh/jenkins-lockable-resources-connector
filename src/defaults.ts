@@ -17,9 +17,6 @@ export const MAX_CONSECUTIVE_POLL_FAILURES = 20
 export const RELEASE_RETRY_INTERVAL_MS = 3_000
 export const MAX_RELEASE_ATTEMPTS = 20
 
-/** Server side: an ACQUIRED lease without a heartbeat for this long becomes STALE. */
-export const SERVER_STALE_THRESHOLD_MS = 60_000
-
 /** How often the main step prints that it is still waiting. */
 export const WAIT_LOG_INTERVAL_MS = 60_000
 
