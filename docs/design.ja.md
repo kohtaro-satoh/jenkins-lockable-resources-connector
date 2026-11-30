@@ -26,8 +26,8 @@ GitHub の `concurrency:` はリポジトリやワークフローの中でしか
 - 1 台のサーバに対する acquire → 待機 → heartbeat → release
 - `lock()` のロック選択パラメータ（resource / label / group / quantity / extra ほか）をそのまま渡す
 - サーバが返す `lockEnvVars` を後続ステップの環境変数にする
-- release ステップ、または成功したジョブの終わりの post ステップによる解放。保持中にジョブが失敗・キャンセル
-  されたら解放せず、サーバ側で STALE にする（§4.1）
+- release ステップ、またはジョブの終わりの post ステップによる解放。ジョブが成功・失敗・キャンセルの
+  どれで終わっても解放する（§4.1）
 
 やらないこと:
 
@@ -80,10 +80,12 @@ API トークンなら CSRF crumb は要らない（パスワードだと crumb 
 
 サーバ側の時間の決まり（クライアントからは変えられない）:
 
-- heartbeat が 60 秒途絶えると **STALE** になる（判定は 1 秒ごと）。STALE は**自動では解放されない**。
-  管理者が Jenkins の画面で解放する。
-- ただし release エンドポイントは STALE の lease も解放するので、「STALE は管理者のもの」はサーバでは強制されていない。
-  lockId と RemoteUse のトークンがあれば外せる。この Action はクライアント側でこれを守る（§4.1）。
+- heartbeat が 60 秒途絶えると **STALE** になる（判定は 1 秒ごと）。サーバから見て状態不明という意味である。
+  STALE は**自動では解放されず**、ほかの要求に渡されることもない。
+- heartbeat では STALE から戻らない（410 `LOCK_STALE`）が、持ち主の release は ACQUIRED のときと同じく lease を
+  正常に終わらせる（[`RemoteLockManager.release`](https://github.com/jenkinsci/lockable-resources-plugin/blob/82532cdd3585ebefb06241c04aaf6201b4acb5b3/src/main/java/org/jenkins/plugins/lockableresources/remote/RemoteLockManager.java#L206)）。
+  これは設計どおりで、STALE は heartbeat が一時的に途絶えただけかもしれず、lockId を知っているのは持ち主だけだからである。
+  release が来なければ、管理者が Jenkins の画面で解放する。
 - SKIPPED / FAILED の記録は、終わってから 120 秒で消える。
 - ポーリングは QUEUED の要求を延命しない。待ちの期限は `timeoutForAllocateResource` だけで決まる。
 
@@ -108,19 +110,26 @@ E2E テストはこの組み合わせで動いている。RemoteUse の無いユ
 
 ### 4.1 解放の方針
 
-**保持中のロックは、ジョブが使い終えたら解放する。ただしジョブが失敗していたら解放しない。** 解放するのは
-workflow に書いた release ステップか、それが走らなかったときは、成功したジョブの終わりの post ステップである。
-**失敗のあとは、何も解放しない。**
+**保持中のロックは、workflow に書いた release ステップか、それが走らなかったときはジョブの終わりの post ステップが
+解放する。ジョブが成功しても、失敗・キャンセルされても同じである。** プラグイン自身のクライアントがそうしている。
+`lock()` のブロックが成功しても失敗しても、終わった時点で解放する（`RemoteCallback` は `TailCall`、
+[`LockStepExecution`](https://github.com/jenkinsci/lockable-resources-plugin/blob/82532cdd3585ebefb06241c04aaf6201b4acb5b3/src/main/java/org/jenkins/plugins/lockableresources/LockStepExecution.java#L576-L588)
+→ [`RemoteLockSession.onBodyFinished`](https://github.com/jenkinsci/lockable-resources-plugin/blob/82532cdd3585ebefb06241c04aaf6201b4acb5b3/src/main/java/org/jenkins/plugins/lockableresources/remote/RemoteLockSession.java#L478-L482)）。
+この Action はその挙動を workflow に写すだけである。
 
-ロックを持っている間にステップが失敗したり、ジョブがキャンセルされたりしたら、Action はリソースを手放さず、
-heartbeat だけを止める。サーバは最後の heartbeat から約 60 秒で lease を STALE にする。そのあと管理者が実機を
-確かめてから、画面で解放する。
+**release は、サーバ上の lease の状態にかかわらず送る。** STALE になったかどうかを先に問い合わせることはしない。
+持ち主の release は STALE の lease も正常に終わらせるのがサーバの設計で（§3）、プラグインのクライアントも
+問い合わせない。heartbeat が一時的に途絶えて通信が戻った場合は、release でそのままロックが終わる。
 
-失敗したジョブが実機をどんな状態で残したかは、クライアントには分からない。だから次の要求者に渡す前に人が確かめる。
-サーバが STALE を自分で解放しない理由（黙ったクライアントがまだハードウェアを動かしているかもしれない）と同じ考え方である。
+**lease が STALE のまま残るのは、ジョブが終わるまでに release がサーバに届かなかったときだけである**
+（ランナーの通信が戻らなかった、ランナーごと消えた、など）。heartbeat もそこで止まり、サーバは最後の heartbeat から
+約 60 秒で lease を STALE にする。そのあと管理者が実機を確かめてから、Jenkins の画面で解放する。
 
-**Jenkins の `lock()` との違い**: `lock()` は、ブロックが失敗しても終わった時点で解放する。この Action では、
-保持中の失敗は STALE になり、成功なら遅くともジョブの終わりで解放する。
+**release が届かなくても、警告だけにする。** プラグインのクライアントは release の失敗をログに出すだけでビルドを
+失敗にしない。それにならい、release ステップも post ステップも失敗にしない。ジョブ自身の仕事はうまくいっており、
+残った問題（サーバ、通信）は workflow 側では手の出しようがないからである。警告にはロックと、管理者の解放が要ることを
+書き、ジョブサマリーにも出す。プラグインのクライアントと違って先に再送する（§5.4）。release ステップで届かなかった
+場合は、ジョブの終わりに post ステップがもう一度試す。
 
 **「保持」の始まり**: ロックのステップが workflow への引き渡しを終えた時点、つまり環境変数と出力を出し、
 heartbeat プロセスを起動し、ステップが成功で終わった時点から保持とする。それより前は、どのステップもリソースに
@@ -130,47 +139,19 @@ heartbeat プロセスを起動し、ステップが成功で終わった時点�
 STALE になり、誰も使っていないリソースのために管理者の手が要る。取り下げの直前に許可されていた場合も release で
 解放されるが、同じ理由で問題ない。
 
-**post ステップがジョブの成否を知る方法**: ロックのステップには内部用の入力 `job-status` があり、既定値は
-`${{ job.status }}` である。ランナーは action の入力の既定値（`job` コンテキストが使える）を post ステップのために
-評価し直し（[`ActionRunner`](https://github.com/actions/runner/blob/4812b901a6bfdbca2366376b798a6c1d28c4371f/src/Runner.Worker/ActionRunner.cs#L206-L218)）、その時点ではジョブのステップは走り終えている。
-`job.status` は、ステップが失敗するたび、またジョブがキャンセルされたときに更新される
-（[`StepsRunner`](https://github.com/actions/runner/blob/4812b901a6bfdbca2366376b798a6c1d28c4371f/src/Runner.Worker/StepsRunner.cs#L272-L279)）。GitHub ホストランナーで、成功、失敗、ステップのタイムアウト、
-run のキャンセル、ジョブのタイムアウト、container ジョブ、composite action の中で使った場合、先に走った post ステップの
-失敗を確かめた（[testing.ja.md §3](testing.ja.md#3-ランナーの挙動m0) の項目 7）。
+**release ステップで、いつ放すかを選ぶ**: 作業の直後に置けば、ほかの workflow や Jenkins のパイプラインにすぐ
+リソースを回せる。置かなければジョブの終わりまで保持する。`if:` の有無はあまり関係しない。失敗で飛ばされても、
+ジョブの終わりに post ステップが解放する。
 
-- post ステップが解放するのは、値がちょうど `success` のときだけである。空や想定外の値も含め、それ以外は
-  STALE のまま残す。迷ったら人が確かめる。
-- `post-if: success()` のほうが簡単だが、そうすると失敗のあとに post ステップが走らない。失敗のあとこそ、
-  要求の取り下げと heartbeat の停止に post ステップが要る。REST API でジョブの状態を問い合わせる方法は、
-  token の権限の追加と通信が要る。
-- workflow がこの入力を自分で指定することはできてしまう。説明に「指定しないこと」と書いている。
+| release ステップ                         | ジョブが成功したとき                 | 前のステップが失敗・キャンセルされたとき                         |
+| ---------------------------------------- | ------------------------------------ | ---------------------------------------------------------------- |
+| 置かない                                 | ジョブの終わりに post ステップが解放 | ジョブの終わりに post ステップが解放                             |
+| 作業の直後に置く、`if:` なし（推奨）     | 作業の直後に解放                     | release ステップは走らない → ジョブの終わりに post ステップが解放 |
+| 作業の直後に置く、`if: always()`         | 作業の直後に解放                     | 作業の直後に解放                                                 |
 
-**どの失敗を数えるか**: post ステップが走る時点のジョブの状態である。ジョブの終わりまでのどのステップの失敗も数える。
-リソースと関係の無いステップの失敗も、ロックのステップより後に使った action の post ステップの失敗も数える
-（post ステップは逆順に走るので、そちらが先に走る）。`continue-on-error: true` のステップの失敗は数えない。
-release ステップが走った後のことは関係しない。作業の直後に release ステップを置くよう勧めるのはこのためである
-（README の「ロックは短く持つ」）。
-
-**release ステップでいつ放すかを、その `if:` で方針を選べる**:
-
-| release ステップ                         | ジョブが成功したとき                 | 前のステップが失敗・キャンセルされたとき     |
-| ---------------------------------------- | ------------------------------------ | -------------------------------------------- |
-| 置かない                                 | ジョブの終わりに post ステップが解放 | STALE                                        |
-| 作業の直後に置く、`if:` なし（推奨）     | 作業の直後に解放                     | release ステップは走らない → STALE           |
-| 作業の直後に置く、`if: always()`         | 作業の直後に解放                     | 解放される（Jenkins の `lock()` と同じ）     |
-
-`always()` は、失敗のあとにリソースを確かめる必要がない場合に限って使う。
-
-**失敗のあとに STALE のまま残すとき、post ステップは失敗にしない**: ジョブはもう失敗している。どのロックを、なぜ
-解放しなかったか、いつ STALE になるかを警告で出し、ジョブサマリーにも出す。一方、*成功した*ジョブの終わりに
-解放できなかった場合（lease が STALE だった、再送しきれなかった）は失敗にする。そうしないと、管理者の手が要るのに
-ジョブが緑に見えてしまう。
-
-**すでに STALE になった lease**（たとえば heartbeat プロセスが落ち、後続ステップは成功した場合）: release ステップと、
-成功したジョブの終わりの post ステップは、解放の前に `GET /acquire/{lockId}/` で状態を確かめ、STALE なら解放せずに
-失敗し、管理者に任せる。状態応答は `state: "STALE"` を返す（プラグインのクライアントでは UNKNOWN になるが、この Action は
-STALE として読む）。確かめてから解放するまでの間に STALE になる隙間は残るが、その間も heartbeat は続いているので
-実際には起きにくい。
+**0.5.0 まで**は、失敗したジョブが保持していたロックをわざと STALE のまま残し（先に人が実機を確かめる）、
+STALE の lease の解放も拒んでいた。これはサーバの設計（lease を正常に終わらせられるのは持ち主だけ、STALE は
+「失敗」ではなく「状態不明」）に反するので、1.0 の前にやめた（§12）。
 
 ### 4.2 ロックの範囲
 
@@ -196,8 +177,8 @@ jobs:
 
       - run: ./flash.sh "$PLC0" # ロック中
 
-      # 推奨。if: を書かなければ、前のステップが失敗したときは走らず STALE になる
-      # このステップが無ければ、成功したジョブの終わりに post ステップが解放する
+      # 推奨: 作業の直後にリソースを放す。このステップが無ければ（または失敗で
+      # 飛ばされたら）、ジョブの終わりに post ステップが解放する
       - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@<commit-sha>
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -212,8 +193,8 @@ jobs:
 | ------------------------ | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | ロックのステップ（main） | `action.yml` の `runs.main`                       | 入力の検証 → acquire → ポーリング → ACQUIRED なら環境変数と出力を出し、heartbeat プロセスを起動して終わる。引き渡し前に失敗・キャンセルされたら要求を取り下げる |
 | heartbeat プロセス       | ロックのステップが detached で起動する Node プロセス | 10 秒ごとに heartbeat を送る。ログと状態を `$RUNNER_TEMP` の下に書く                                                                                        |
-| release サブアクション   | `release/action.yml`                              | 任意。ジョブの終わりより前に放すためのもの。状態を確かめ、release を送る（一時的な失敗は再送）→ heartbeat プロセスを止める。再送しきれなければ止めて失敗する |
-| post                     | `action.yml` の `runs.post`（`post-if: always()`） | ジョブの終わりに走る。保持中のロックは、ジョブが成功していれば release ステップと同じ手順で解放し、そうでなければ**解放しない**（heartbeat プロセスを止めて → STALE、警告を出す）。引き渡し前の要求は取り下げる。ジョブサマリーを出す |
+| release サブアクション   | `release/action.yml`                              | 任意。ジョブの終わりより前に放すためのもの。release を送る（一時的な失敗は再送）→ heartbeat プロセスを止める。再送しきれなければ止めて警告する |
+| post                     | `action.yml` の `runs.post`（`post-if: always()`） | ジョブの終わりに、ジョブの成否にかかわらず走る。保持中のロックは release ステップと同じ手順で解放する。引き渡し前の要求は取り下げる。ジョブサマリーを出す |
 
 release ステップ（と、解放するときの post ステップ）が release を送ってから heartbeat を止める順にしているのは、
 短い通信断の間に release を再送している最中も lease が STALE にならないようにするためである。
@@ -223,9 +204,6 @@ release ステップ（と、解放するときの post ステップ）が relea
 ランナーは孤児プロセスをジョブの終わり（`Complete job`）でまとめて終了させるので、post ステップが止め損ねても
 残り続けることはない。container ジョブでは、代わりにジョブの終わりにコンテナごと消される。どちらも
 GitHub ホストランナーで確かめた（[testing.ja.md §3](testing.ja.md#3-ランナーの挙動m0)）。
-
-post ステップが heartbeat を止めるのは、失敗時に確実に STALE にするためでもある。止めなければ、ランナーの片付けまで
-heartbeat が続く。
 
 composite action は post を持てないため、JavaScript action にする。
 
@@ -268,16 +246,14 @@ sequenceDiagram
         D->>S: POST /lease/{lockId}/heartbeat
     end
     alt release ステップが走る
-        R->>S: GET /acquire/{lockId}/（STALE でないか）
         R->>S: POST /lease/{lockId}/release
         R->>D: 停止ファイル、stoppedAt を待つ
         P->>P: 解放済みを確認、ジョブサマリー
-    else release ステップが無く、ジョブが成功
-        P->>S: GET /acquire/{lockId}/（STALE でないか）
+    else release ステップが無い（ジョブは成功・失敗・キャンセルのどれでも）
         P->>S: POST /lease/{lockId}/release
         P->>D: 停止ファイル、stoppedAt を待つ
-    else 保持中に失敗・キャンセル
-        P->>D: 停止ファイル（release は送らない）
+    else release がサーバに届かない
+        P->>D: 停止ファイル
         P->>P: 未解放として警告
         Note over S: 最後の heartbeat から約 60 秒で STALE → 管理者が確かめて解放
     end
@@ -289,10 +265,10 @@ sequenceDiagram
 ロックのステップはロックごとの状態ファイル `$RUNNER_TEMP/lockable-resources/<lockId>.json` を書き、
 release と post はこれを読み書きする。`RUNNER_TEMP` はジョブの終わりに空になる。
 
-状態ファイルに置くもの: 段階（`enqueued` / `held` / `skipped` / `released` / `withdrawn` / `stale`）、
-heartbeat プロセスの PID とファイル、取得時刻、書いたステップの `GITHUB_ACTION`、release ステップが失敗したときの理由。
-`saveState` には lockId と状態ファイルのパスだけを置く。`stale` は release ステップ（または post ステップ）が
-STALE を見つけて手を付けなかった段階である。release ステップが失敗したあとは、post ステップはもう試さない。heartbeat プロセスは別ファイル（`<lockId>.heartbeat.json`）に状態を書く。
+状態ファイルに置くもの: 段階（`enqueued` / `held` / `skipped` / `released` / `withdrawn`）、
+heartbeat プロセスの PID とファイル、取得時刻、書いたステップの `GITHUB_ACTION`、release ステップが解放できなかったときの理由。
+`saveState` には lockId と状態ファイルのパスだけを置く。release ステップの release が届かなかったときは段階が `held` の
+ままで、post ステップがもう一度試す。heartbeat プロセスは別ファイル（`<lockId>.heartbeat.json`）に状態を書く。
 
 - **saveState が post に届かなかったとき**（ロックのステップがキャンセルで殺された場合など）は、post が
   状態ファイルを自分の `GITHUB_ACTION` で探す。この値はジョブの中でステップごとに一意で、main と post で同じである。
@@ -316,9 +292,6 @@ STALE を見つけて手を付けなかった段階である。release ステッ
 
 token だけは環境変数から読まない。ジョブの `env:` に置くと、ほかのすべてのステップ（他者の action を含む）から
 見えてしまうためである。
-
-もう 1 つ、内部用の入力 `job-status`（既定値 `${{ job.status }}`）がある。読むのは post ステップだけで（§4.1）、
-workflow では指定しない。
 
 ### 5.2 ロックの要求
 
@@ -383,24 +356,24 @@ workflow では指定しない。
 | `lock-id`                           | ○    | ロックのステップの出力 `lock-id`          |
 | `server-url` / `username` / `token` | ○    | §5.1 と同じ（同じ読み替え規則）           |
 
-- 任意。ジョブの終わりより前に解放する（§4.1）。成功したジョブの終わりに post ステップが解放するときも同じコード
+- 任意。ジョブの終わりより前に解放する（§4.1）。ジョブの終わりに post ステップが解放するときも同じコード
   （`releaseLock`）を使うので、以下はそちらにも当てはまる。
 - `skipped` のロックなら何もせず成功する（SKIPPED の lockId をそのまま渡せるように）。
-- まず状態を確かめる。STALE なら解放せずに失敗する（§4.1）。FAILED で errorCode が `RELEASED` なら解放済み
-  （管理者が外した、など）として警告だけ出して成功する。404 / 410 ならサーバに記録が無いので警告を出し、
-  release は送る（冪等）。
-- 状態確認と release の一時的な失敗（応答なし、5xx、408、429）は、3 秒ごとに 20 回（約 60 秒）まで再送する。
-  401 や 403 などはすぐ失敗する。
+- lease の状態は問い合わせずに release を送る。STALE の lease も正常に終わる（§3、§4.1）。エンドポイントは
+  どの lockId にも 204 を返す（もう知らない lockId でも）。
+- 一時的な失敗（応答なし、5xx、408、429）は、heartbeat を続けたまま 3 秒ごとに 20 回（約 60 秒）まで再送する。
+  401 や 403 などはそこで打ち切る。
+- release が届かなかったら、heartbeat プロセスを止め、警告を出して成功する（§4.1）。post ステップがもう一度試す。
 - 状態ファイルが無い場合（別のジョブで取得した lockId など）は release だけを送る。ジョブをまたぐロックは対象外だが、
-  手で後片付けする用途には使える。それでも STALE の lease は外さない。
+  手で後片付けする用途には使える。
 
 ### 5.5 ログとサマリー
 
 - ロックのステップ: 要求の内容、lockId、状態の変化。待機中は 60 秒ごとに経過時間を出す（ポーリングごとには出さない）
 - release ステップ: 保持時間、heartbeat の成否の集計
-- post ステップ: 解放するときは release ステップと同じ行を出す。未解放の lease があれば、lockId・リソース・理由
-  （ジョブの失敗・キャンセル、release ステップの失敗）・STALE になる見込み時刻・管理者の解放が要ることを警告で出す。
-  heartbeat のログの警告と、ジョブサマリーの表も出す
+- post ステップ: 解放するときは release ステップと同じ行を出す。解放できなかったロックがあれば、lockId・リソース・
+  エラー・lease が STALE になり管理者の解放が要ることを警告で出す。heartbeat のログの警告（`LOCK_STALE` が返った
+  heartbeat なら、ジョブの実行中に STALE になったことと、それでも release で終わることを書く）と、ジョブサマリーの表も出す
 
 ## 6. 失敗時の挙動
 
@@ -419,29 +392,30 @@ workflow では指定しない。
 | ポーリングで 404 / 410                            | 失敗                                 | 同じ                                                                                                                                     |
 | ポーリングの一時的な失敗                          | 連続 20 回で失敗                     | 同じ                                                                                                                                     |
 | heartbeat の失敗                                  | 警告して続行                         | heartbeat プロセスが記録して続行。release / post で報告する                                                                              |
-| heartbeat が 410（STALE / NOT_FOUND）             | 警告して続行                         | 送るのをやめて記録し、release / post で報告する。STALE から戻る道は無い                                                                  |
+| heartbeat が 410（STALE / NOT_FOUND）             | 警告して続行                         | 送るのをやめて記録し（heartbeat では STALE から戻らない）、release / post で報告したうえで解放する                                       |
 | 待機中のキャンセル                                | `stop()` で解放                      | ロックのステップがランナーのシグナルで取り下げる（猶予は約 10 秒、Windows は約 7 秒）。post でも取り下げる（冪等）                       |
 | 引き渡し前にロックのステップが失敗                | 解放しない                           | 要求を取り下げる（まだ保持していない。§4.1）                                                                                             |
-| **保持中のステップの失敗・キャンセル**            | **ブロックの終わりで解放**           | **解放しない**。post が heartbeat を止めて警告を出し、約 60 秒後に STALE（§4.1。意図した差分）                                           |
-| release ステップが無く、ジョブが成功              | ブロックの終わりで解放               | ジョブの終わりに post が解放する（release ステップと同じ手順）                                                                           |
-| release の失敗                                    | 警告                                 | release ステップ（または post）が再送する（その間も heartbeat は続く）。再送しきれなければ heartbeat を止めて失敗する → STALE           |
+| 保持中のステップの失敗・キャンセル                | ブロックの終わりで解放               | ジョブの終わりに post が解放する（release ステップと同じ手順）                                                                           |
+| release ステップが無く、ジョブが成功              | ブロックの終わりで解放               | 同じ                                                                                                                                     |
+| 保持中に lease が STALE になった                  | 解放する（確かめない）               | 同じ。release ステップか post が解放する                                                                                                 |
+| release の失敗                                    | 警告（1 回だけ）                     | release ステップ（または post）が再送する（その間も heartbeat は続く）。再送しきれなければ heartbeat を止めて警告する → STALE。post がもう一度試す |
 | ランナーごと消える                                | —                                    | 何もできない。QUEUED の要求は allocate の期限まで残り、保持中の lease は約 60 秒後に STALE になる                                        |
 
 **ランナーが消える場合への備え**として、`timeout-for-allocate-resource` を付ける。付けておけば、残された QUEUED の要求は
-期限で消える。保持中の lease は、保持中の失敗と同じく STALE になる。
+期限で消える。保持中の lease は STALE になり、管理者を待つ。
 
 ## 7. GitHub Actions ならではの制約
 
 - **ロックはジョブの中だけ**。ジョブは別々のランナーで走るので、必要なジョブそれぞれでロックする。
 - **release ステップは、ロックが要る最後のステップの直後に置く**。置かなければジョブの終わりまでロックを持ち続け、
-  それまでのどこで失敗しても STALE になる。`if:` を書かなければ、失敗のあとは走らず STALE になる（§4.1）。
+  ほかの workflow や Jenkins のパイプラインをそれだけ長く待たせる。失敗で飛ばされたときは、ジョブの終わりに
+  post ステップが解放する（§4.1）。
 - **skip-if-locked**: SKIPPED でもロックのステップは成功する。後続ステップは
   `if: steps.lock.outputs.acquired == 'true'` で分ける。release ステップは SKIPPED の lockId を受け付ける。
 - **`if: always()` / `if: failure()` のステップは、ロックが取れなかったときも走る**。ロックが要るステップには使わない。
 - **同じジョブで同じリソースを 2 回取ると、2 回目が 1 回目を待ち続ける**（`shareId` が無いため）。期限を付ける。
 - **複数のロック**: Action を複数回呼び、`variable` を別名にし、ロックごとに release ステップを書く。post ステップに
-  任せると逆順に走り、どれかが失敗すると（lease が STALE、サーバに届かない）、その後の post ステップはジョブが失敗したと
-  見て、自分のロックも STALE のまま残す。
+  任せると、ジョブの終わりに逆順で解放する。
 - **待ち時間は課金時間とジョブの上限に含まれる**（GitHub ホストランナーは 6 時間）。`timeout-for-allocate-resource` なら
   `LOCK_WAIT_TIMEOUT` ではっきり終わる。ステップの `timeout-minutes` でも止まる（要求は取り下げられる）。
 - **ネットワーク**: ランナーからサーバへ届く必要がある。社内の Jenkins なら self-hosted runner を使う。
@@ -466,7 +440,7 @@ workflow では指定しない。
 ├── src/
 │   ├── entry/                 # バンドルの入口（main / post / release / heartbeat）
 │   ├── main.ts                # ロックのステップ: 取得 → 引き渡し、失敗時の取り下げ
-│   ├── post.ts                # post ステップ: 成功なら解放、失敗なら STALE、取り下げ
+│   ├── post.ts                # post ステップ: 保持中のロックの解放、取り下げ
 │   ├── release.ts             # release サブアクションと、post ステップが使う解放処理
 │   ├── heartbeat.ts           # heartbeat のループ
 │   ├── daemon.ts              # heartbeat プロセスの起動と停止
@@ -515,10 +489,11 @@ workflow では指定しない。
 | 2026-11-25 | `reason` が空なら補う（§5.2）                                                                     |
 | 2026-11-25 | 包み込み方式はこの版に入れない（§11）                                                             |
 | 2026-11-25 | release の再送は 3 秒ごとに 20 回（§5.4）                                                         |
-| 2026-11-25 | release ステップは先に状態を確かめ、STALE の lease は解放しない（§4.1）                           |
+| 2026-11-25 | release ステップは先に状態を確かめ、STALE の lease は解放しない（§4.1）。2026-12-01 に置き換え     |
 | 2026-11-25 | 引き渡し前の要求は取り下げる（§4.1）                                                              |
 | 2026-11-26 | プロパティの値はマスクしない（§5.3）                                                              |
-| 2026-11-28 | 成功したジョブの終わりに post ステップが保持中のロックを解放する（`job.status` を入力の既定値で受け取る）。失敗のあとは STALE のまま残し、警告だけ出す。release ステップは任意（§4.1） |
+| 2026-11-28 | 成功したジョブの終わりに post ステップが保持中のロックを解放する（`job.status` を入力の既定値で受け取る）。失敗のあとは STALE のまま残し、警告だけ出す。release ステップは任意（§4.1）。2026-12-01 に置き換え |
+| 2026-12-01 | プラグインのクライアントと同じ挙動にする: post ステップはジョブの成否にかかわらず保持中のロックを解放する。release は STALE かどうかを確かめずに送る（持ち主の release は STALE の lease を正常に終わらせる）。release が届かなくても警告だけにする（§4.1） |
 | 未決       | 公開先: このリポジトリのまま GitHub Marketplace に出すか、jenkinsci 側に提案するか                |
 
 ## 13. 参照
