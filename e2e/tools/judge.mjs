@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The judge of .github/workflows/e2e.yml (docs/testing.md §4). Some cases fail
-// on purpose (a held job that fails must leave a STALE lease), so the run's
-// colour cannot come from the jobs themselves. This compares every job and the
+// on purpose (a step fails while the lock is held), so the run's colour cannot
+// come from the jobs themselves. This compares every job and the
 // steps that matter (post steps included) with what the design expects, reads
 // the job logs for the messages users rely on, and checks the server's audit
 // trail: no resource was ever held twice, and the queue order was kept.
@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url'
 
 const OSES = ['ubuntu', 'windows', 'macos']
 const PROPERTY_VALUE = /203\.0\.113\.\d+/g
+const RELEASING_AT_END =
+  /Releasing lock \S+ \(e2e-fail-\d\) at the end of the job/
 
 // Expected conclusions. Jobs that fail on purpose carry job-level
 // continue-on-error in the workflow, so the run stays green when they do.
@@ -94,16 +96,15 @@ const EXPECTED = [
     steps: {
       'E09 fail on purpose': 'failure',
       'E09 release (skipped)': 'skipped',
-      // The job has already failed: the post step only warns.
       'Post E09 lock': 'success'
     },
     logs: [
       {
-        what: 'E09: post leaves the lease STALE (job failed)',
+        what: 'E09: post releases the lock although the job failed',
         from: 'E09-post',
         to: 'E09-end',
-        includes: [/was not released because the job failed/],
-        excludes: [/Released lock/, /The job succeeded/]
+        includes: [RELEASING_AT_END, /Released lock/],
+        excludes: [/Could not release/]
       }
     ]
   },
@@ -115,11 +116,11 @@ const EXPECTED = [
     },
     logs: [
       {
-        what: 'E11: post releases the lock (job succeeded)',
+        what: 'E11: post releases the lock (no release step)',
         from: 'E11-post',
         to: 'E11-end',
-        includes: [/The job succeeded; releasing lock/, /Released lock/],
-        excludes: [/was not released/]
+        includes: [RELEASING_AT_END, /Released lock/],
+        excludes: [/Could not release/]
       }
     ]
   },
@@ -133,11 +134,11 @@ const EXPECTED = [
     },
     logs: [
       {
-        what: 'E15: post leaves the lease STALE (step timed out)',
+        what: 'E15: post releases the lock after a step timed out',
         from: 'E15-post',
         to: 'E15-end',
-        includes: [/was not released because the job failed/],
-        excludes: [/Released lock/]
+        includes: [RELEASING_AT_END, /Released lock/],
+        excludes: [/Could not release/]
       }
     ]
   },
@@ -153,37 +154,54 @@ const EXPECTED = [
   },
   {
     job: 'E17',
-    conclusion: 'failure',
     steps: {
       'E17 wait for STALE': 'success',
-      'E17 release (must refuse)': 'failure',
-      'E17 check still STALE': 'success',
+      'E17 release (ends the STALE lease)': 'success',
+      'E17 check free': 'success',
       'Post E17 lock': 'success'
     },
     logs: [
       {
-        what: 'E17: release refuses a STALE lease',
+        what: 'E17: the release step ends a STALE lease',
         from: 'E17-release',
         to: 'E17-release-end',
-        includes: [/is STALE on the server/]
+        includes: [/Released lock/],
+        excludes: [/Could not release/]
       }
     ]
   },
   {
     job: 'E19',
-    conclusion: 'failure',
     steps: {
       'E19 wait for STALE': 'success',
-      'Post E19 lock': 'failure'
+      'Post E19 lock': 'success'
     },
     logs: [
       {
-        what: 'E19: post refuses to release a STALE lease (job succeeded)',
+        what: 'E19: post ends a STALE lease at the end of the job',
         from: 'E19-post',
         to: 'E19-end',
+        includes: [RELEASING_AT_END, /Released lock/],
+        excludes: [/Could not release/]
+      }
+    ]
+  },
+  {
+    job: 'E20',
+    steps: {
+      'E20 cut the server off until the end of the job': 'success',
+      // A release that cannot get through only warns.
+      'Post E20 lock': 'success'
+    },
+    logs: [
+      {
+        what: 'E20: post retries, then only warns; the lease is left STALE',
+        from: 'E20-post',
+        to: 'E20-end',
         includes: [
-          /The job succeeded; releasing lock/,
-          /is STALE on the server/
+          RELEASING_AT_END,
+          /Release of lock \S+ failed \(attempt \d+\/20\); retrying/,
+          /Could not release lock .*marks the lease STALE/
         ],
         excludes: [/Released lock/]
       }
