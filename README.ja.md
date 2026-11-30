@@ -10,7 +10,7 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 
 本 Action の排他・占有要求は Jenkins [lockable-resources](https://plugins.jenkins.io/lockable-resources/) の Remote Server 機能向けに発行され、 Jenkins pipeline の `lock()` ステップの要求と **同じキュー** に積まれ、同等・同格の規則 (label、 priority、 quantity) の元でリソースを取得することが出来ます。
 
-_**現在、本 Action はプレリリース (0.x) 版です。 v1.0 までは入力や挙動が変わることがあります。_
+_**現在、本 Action はプレリリース (0.x) 版です。 v1.0 までは入力や挙動が変わることがあります。**_
 
 ## 必要なもの
 
@@ -71,11 +71,11 @@ token は `token` 入力からのみ読みます。
 
 本 Action は明示的 `release` 呼び出し以外に、ジョブが正常終了した時には post ステップでの暗黙のリソース開放 (`release` 呼び出し) も行います。
 
-| ジョブで起きたこと | 保持中のリソース |
-| ---- | ---- |
-| release ステップが走った | そこで解放されます。後続のステップはリソースを使用できません |
-| release ステップが無い (または未実行な) ままジョブが成功した | ジョブの終わりで Action の post ステップが解放します |
-| リソース占有中にステップが失敗したもしくはキャンセルされた | **解放しません** 本 Action から Jenkins サーバー宛の heartbeat が止まり、約 60 秒後に Jenkins で当該リソースが **STALE** 状態に遷移します (下記) |
+| ジョブで起きたこと                                           | 保持中のリソース                                                                                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| release ステップが走った                                     | そこで解放されます。後続のステップはリソースを使用できません                                                                                     |
+| release ステップが無い (または未実行な) ままジョブが成功した | ジョブの終わりで Action の post ステップが解放します                                                                                             |
+| リソース占有中にステップが失敗したもしくはキャンセルされた   | **解放しません** 本 Action から Jenkins サーバー宛の heartbeat が止まり、約 60 秒後に Jenkins で当該リソースが **STALE** 状態に遷移します (下記) |
 
 なお、失敗ジョブの post ステップでは解放 (`release` 実行) せずに heartbeat だけを止めます。
 失敗したジョブがリソース実体をどんな状態で残したかは誰にも分からないので、失敗ジョブはリソースを開放せずに `heartbeat` を停止し Jenkins サーバー側でリソースが `STALE` に遷移するように仕向けます。 **`STALE` なリソースの健全性はリソースの管理者が確かめるものとします** (Jenkins Lockable Resources Remote 機能の Failover ポリシー)。
@@ -210,29 +210,29 @@ jobs:
 既定値と選択肢は lockable-resources 1611.vd91dca_329d61 時点のものです。
 選択肢の値は大文字・小文字を区別しません（`random` でも可）。
 
-| 入力 | 既定値 | 説明 |
-| ---- | ---- | ---- |
-| **接続** | | |
-| `server-url` | `$LOCKABLE_RESOURCES_SERVER_URL` | Jenkins のルート URL。コンテキストパスまで含めます (例: `https://ci.example.com/jenkins`) |
-| `username` | `$LOCKABLE_RESOURCES_USERNAME` | **Overall/Read** と **Lockable Resources/RemoteUse** の権限を持つ Jenkins ユーザー |
-| `token` | (必須) | そのユーザーの API token (パスワードは不可)。secret から渡してください。環境変数からは読みません。 |
-| **ロックする対象** | | `resource`・`label`・`group` のどれかを指定します (`extra` にすべて書いても可) |
-| `resource` | | ロックするリソースの名前。Jenkins の _Lockable Resources_ ページにある名前です。リソースが存在し、公開ラベル (expose label) が付いている必要があります。パイプラインの `lock()` と違い、無いリソースは作られません。`label` とは併用できません |
-| `label` | | 名前ではなくラベルでリソースを選びます。`gpu && linux` や `board-a \|\| board-b` のようなラベル式も使えます。対象は公開ラベルの付いたリソースだけです。いくつ取るかは `quantity` で指定します。`resource` とは併用できません |
-| `quantity` | `0` | `label` (または `group`) に合うリソースのうち、いくつロックするか。`0` は合うものを**すべて**ロックするので、全部が空くまで待ちます。プールから空いているものを 1 つ取るなら `1` にします |
-| `group` | `common` | このリソースグループの中からだけ選びます (lockable-resources 1588 以降)。`resource` と `label` はグループの中で照合され、ほかのグループには広げません。`group` だけ ()`resource` も `label` も無し) を指定するとグループ全体が対象になり、`quantity` はグループのメンバーを数えます |
-| `extra` | | 同じ要求でまとめてロックする追加のリソース。全部取れるか、何も取らないかのどちらかです。YAML (または JSON) のリストで、各要素に `resource` か `label` と、必要なら `quantity`・`group` を書きます (`group` の無い要素はメインの `group` を使います)。下の例を参照 |
-| `resource-select-strategy` | `SEQUENTIAL` | 必要な数より多く合うとき、空いているリソースのどれを取るか。`SEQUENTIAL`: Jenkins のリソース一覧の順。`RANDOM`: ランダムな順 |
-| **キューでの待ち方** | | |
-| `priority` | `0` | 同じリソースを待つ要求の間の順番。数の大きいものから先に渡し、同じ数なら来た順です。負の数は既定の `0` より後になります。`inverse-precedence` とは併用できません |
-| `inverse-precedence` | `false` | `true`: 列に割り込みます。`true` の要求はほかの要求より先に渡され、`true` 同士では新しいものが先です。`priority` とは併用できません |
-| `skip-if-locked` | `false` | `true`: 待ちません。すぐにロックできなければ何もロックせず、出力 `acquired` を `false` にしてステップは成功します。後続のステップで確かめてください: `if: steps.<id>.outputs.acquired == 'true'` |
-| `timeout-for-allocate-resource` | `0` | この時間 (単位は `timeout-unit`) 待ってもロックできなければ諦め、ステップは `LOCK_WAIT_TIMEOUT` で失敗します。`0` は無期限に待ちます |
-| `timeout-unit` | `MINUTES` | `timeout-for-allocate-resource` の単位: `SECONDS`、`MINUTES`、`HOURS`。Java の `TimeUnit` のほかの名前 (`DAYS`、`MILLISECONDS` など) も使えますが、プラグインの文書にあるのはこの 3 つだけです |
-| **ロック中** | | |
-| `variable` | | 後続のステップに渡す環境変数の名前。この変数にはロックしたリソースの名前がカンマ区切りで入り、`<variable>0`、`<variable>1`、… にはそれぞれの名前とプロパティが入ります ([出力と環境変数](#出力と環境変数))。`GITHUB_` や `RUNNER_` で始まる名前は使えません |
-| `reason` | `<workflow> #<run> (<job>) <run URL>` | ロック中、Jenkins の _Lockable Resources_ ページに表示されます。リソースがなぜ使用中か、ほかの人に分かるようにするためのものです |
-| `client-id` | `github-actions:<owner>/<repo>` | Jenkins のページでロックの横に表示され、どのクライアントが持っているかを示します |
+| 入力                            | 既定値                                | 説明                                                                                                                                                                                                                                                                                |
+| ------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **接続**                        |                                       |                                                                                                                                                                                                                                                                                     |
+| `server-url`                    | `$LOCKABLE_RESOURCES_SERVER_URL`      | Jenkins のルート URL。コンテキストパスまで含めます (例: `https://ci.example.com/jenkins`)                                                                                                                                                                                           |
+| `username`                      | `$LOCKABLE_RESOURCES_USERNAME`        | **Overall/Read** と **Lockable Resources/RemoteUse** の権限を持つ Jenkins ユーザー                                                                                                                                                                                                  |
+| `token`                         | (必須)                                | そのユーザーの API token (パスワードは不可)。secret から渡してください。環境変数からは読みません。                                                                                                                                                                                  |
+| **ロックする対象**              |                                       | `resource`・`label`・`group` のどれかを指定します (`extra` にすべて書いても可)                                                                                                                                                                                                      |
+| `resource`                      |                                       | ロックするリソースの名前。Jenkins の _Lockable Resources_ ページにある名前です。リソースが存在し、公開ラベル (expose label) が付いている必要があります。パイプラインの `lock()` と違い、無いリソースは作られません。`label` とは併用できません                                      |
+| `label`                         |                                       | 名前ではなくラベルでリソースを選びます。`gpu && linux` や `board-a \|\| board-b` のようなラベル式も使えます。対象は公開ラベルの付いたリソースだけです。いくつ取るかは `quantity` で指定します。`resource` とは併用できません                                                        |
+| `quantity`                      | `0`                                   | `label` (または `group`) に合うリソースのうち、いくつロックするか。`0` は合うものを**すべて**ロックするので、全部が空くまで待ちます。プールから空いているものを 1 つ取るなら `1` にします                                                                                           |
+| `group`                         | `common`                              | このリソースグループの中からだけ選びます (lockable-resources 1588 以降)。`resource` と `label` はグループの中で照合され、ほかのグループには広げません。`group` だけ ()`resource` も `label` も無し) を指定するとグループ全体が対象になり、`quantity` はグループのメンバーを数えます |
+| `extra`                         |                                       | 同じ要求でまとめてロックする追加のリソース。全部取れるか、何も取らないかのどちらかです。YAML (または JSON) のリストで、各要素に `resource` か `label` と、必要なら `quantity`・`group` を書きます (`group` の無い要素はメインの `group` を使います)。下の例を参照                   |
+| `resource-select-strategy`      | `SEQUENTIAL`                          | 必要な数より多く合うとき、空いているリソースのどれを取るか。`SEQUENTIAL`: Jenkins のリソース一覧の順。`RANDOM`: ランダムな順                                                                                                                                                        |
+| **キューでの待ち方**            |                                       |                                                                                                                                                                                                                                                                                     |
+| `priority`                      | `0`                                   | 同じリソースを待つ要求の間の順番。数の大きいものから先に渡し、同じ数なら来た順です。負の数は既定の `0` より後になります。`inverse-precedence` とは併用できません                                                                                                                    |
+| `inverse-precedence`            | `false`                               | `true`: 列に割り込みます。`true` の要求はほかの要求より先に渡され、`true` 同士では新しいものが先です。`priority` とは併用できません                                                                                                                                                 |
+| `skip-if-locked`                | `false`                               | `true`: 待ちません。すぐにロックできなければ何もロックせず、出力 `acquired` を `false` にしてステップは成功します。後続のステップで確かめてください: `if: steps.<id>.outputs.acquired == 'true'`                                                                                    |
+| `timeout-for-allocate-resource` | `0`                                   | この時間 (単位は `timeout-unit`) 待ってもロックできなければ諦め、ステップは `LOCK_WAIT_TIMEOUT` で失敗します。`0` は無期限に待ちます                                                                                                                                                |
+| `timeout-unit`                  | `MINUTES`                             | `timeout-for-allocate-resource` の単位: `SECONDS`、`MINUTES`、`HOURS`。Java の `TimeUnit` のほかの名前 (`DAYS`、`MILLISECONDS` など) も使えますが、プラグインの文書にあるのはこの 3 つだけです                                                                                      |
+| **ロック中**                    |                                       |                                                                                                                                                                                                                                                                                     |
+| `variable`                      |                                       | 後続のステップに渡す環境変数の名前。この変数にはロックしたリソースの名前がカンマ区切りで入り、`<variable>0`、`<variable>1`、… にはそれぞれの名前とプロパティが入ります ([出力と環境変数](#出力と環境変数))。`GITHUB_` や `RUNNER_` で始まる名前は使えません                         |
+| `reason`                        | `<workflow> #<run> (<job>) <run URL>` | ロック中、Jenkins の _Lockable Resources_ ページに表示されます。リソースがなぜ使用中か、ほかの人に分かるようにするためのものです                                                                                                                                                    |
+| `client-id`                     | `github-actions:<owner>/<repo>`       | Jenkins のページでロックの横に表示され、どのクライアントが持っているかを示します                                                                                                                                                                                                    |
 
 release ステップ (`/release`) は `lock-id` と、同じ `server-url`・`username`・`token` を取ります。
 
@@ -251,13 +251,13 @@ extra: |
 
 ## 出力と環境変数
 
-| 出力 | 内容 |
-| ---- | ---- |
-| `lock-id` | サーバが発行した lock ID |
-| `state` | `ACQUIRED` または `SKIPPED` |
-| `acquired` | `true` / `false` |
-| `resources` | ロックしたリソース名の JSON 配列 |
-| `env-vars` | サーバが返した `lockEnvVars` の JSON |
+| 出力        | 内容                                 |
+| ----------- | ------------------------------------ |
+| `lock-id`   | サーバが発行した lock ID             |
+| `state`     | `ACQUIRED` または `SKIPPED`          |
+| `acquired`  | `true` / `false`                     |
+| `resources` | ロックしたリソース名の JSON 配列     |
+| `env-vars`  | サーバが返した `lockEnvVars` の JSON |
 
 `variable: PLC` とすると、後続ステップでは Jenkins の `lock()` ブロックと同じく、`PLC`、`PLC0`、`PLC0_<プロパティ名>`、`PLC_<プロパティ名>` (1 つ目のリソースのプロパティ)... を環境変数として受け取ります。
 
@@ -273,18 +273,18 @@ Action はプロパティの値を表示しません。ただし runner は、`G
 
 ## うまくいかないとき
 
-| 失敗 | よくある原因 |
-| ---- | ---- |
-| HTTP 401 | ユーザー名か token を間違えている、もしくは API トークンではなくパスワードを使っている |
-| HTTP 403 | ユーザーに Overall/Read か Lockable Resources/RemoteUse 権限が無い、または remote API が無効 |
-| HTTP 404 `UNKNOWN_RESOURCE` / `UNKNOWN_LABEL` | リソースやラベルが存在しない、または expose label が付いていない |
-| エラーコードの無い HTTP 404 | `server-url` の誤り (`/jenkins` などのコンテキストパスを確かめる)、またはプラグインが古い |
-| "The server redirected" | `server-url` が最終的な URL ではない (例: `http://` が `https://` に転送されている) |
-| `LOCK_WAIT_TIMEOUT` | リソースが空く前に `timeout-for-allocate-resource` が切れた |
-| "not accepting new acquire requests" (503) | サーバが保守のため受付を止めている。再開か期限まで Action は待つ |
-| "is STALE on the server" | heartbeat が 60 秒途絶えた。管理者が確かめて lease を解放する必要がある |
-| 警告 "was not released because the job ..." | 保持中にステップが失敗した、またはキャンセルされた。lease は `STALE` になる (上記) |
-| `token` が空 | fork からのプルリクエストには secrets が渡されない |
+| 失敗                                          | よくある原因                                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| HTTP 401                                      | ユーザー名か token を間違えている、もしくは API トークンではなくパスワードを使っている       |
+| HTTP 403                                      | ユーザーに Overall/Read か Lockable Resources/RemoteUse 権限が無い、または remote API が無効 |
+| HTTP 404 `UNKNOWN_RESOURCE` / `UNKNOWN_LABEL` | リソースやラベルが存在しない、または expose label が付いていない                             |
+| エラーコードの無い HTTP 404                   | `server-url` の誤り (`/jenkins` などのコンテキストパスを確かめる)、またはプラグインが古い    |
+| "The server redirected"                       | `server-url` が最終的な URL ではない (例: `http://` が `https://` に転送されている)          |
+| `LOCK_WAIT_TIMEOUT`                           | リソースが空く前に `timeout-for-allocate-resource` が切れた                                  |
+| "not accepting new acquire requests" (503)    | サーバが保守のため受付を止めている。再開か期限まで Action は待つ                             |
+| "is STALE on the server"                      | heartbeat が 60 秒途絶えた。管理者が確かめて lease を解放する必要がある                      |
+| 警告 "was not released because the job ..."   | 保持中にステップが失敗した、またはキャンセルされた。lease は `STALE` になる (上記)           |
+| `token` が空                                  | fork からのプルリクエストには secrets が渡されない                                           |
 
 ## セキュリティ
 
