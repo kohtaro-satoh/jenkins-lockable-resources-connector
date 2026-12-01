@@ -177,7 +177,8 @@ Jenkins would be open to anyone.
   `continue-on-error`, so the run is not failed by them, and the run's colour
   comes from the judge. The judge compares every job and the steps that
   matter, post steps included, with the expected conclusions through the API;
-  reads the job logs for the messages users rely on; and checks the audit
+  reads the job logs for the messages users rely on, and E20's annotations
+  for the warning users would see; and checks the audit
   trail: no resource held twice, the priority order, the order between Jenkins
   and Actions, one acquisition and one release per simple lock.
 - Cases whose order matters (E06p, E07) do not rely on job start times, which
@@ -220,17 +221,26 @@ self-hosted runner on a public repository is a risk, so none is attached).
 
 | Plugin                        | Run                                                                                                           | Judge   |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61 (latest)  | [46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739) | 88 / 88 |
-| 1560.va_b_cd589f23eb_         | [46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278) | 88 / 88 |
+| 1611.vd91dca_329d61 (latest)  | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
+| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
 
-(2026-12-01, with the post step releasing whatever the job's outcome, E01–E20.)
+(2026-12-01, with the post step releasing whatever the job's outcome, E01–E20,
+retries logged as info.)
 A run takes about 3 minutes. On both versions the audit trail showed no
 resource held twice (80 events on 31 resources), and the priority and
 Jenkins/Actions orders were as expected. The leases of E09, E11, E15, E16, E17
 and E19 were released (`FAILED`/`RELEASED`), E17's and E19's after going
 STALE; only E20's was left STALE, and the administrator step released it.
+E20's step had two warning annotations: the release that did not get through,
+and the heartbeat failures.
 
 Earlier runs of the same workflow:
+
+- 2026-12-01, before retries were logged as info: 88 / 88 on 1611
+  ([46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)) and 1560 ([46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)).
+  The judge passed, but E20's 10 warning annotations were all retries, and
+  the "could not release" warning was not among them; the judge now checks
+  for it.
 
 - 2026-11-29, the post step releasing only on success, failures left STALE
   (E01–E19): 84 / 84 on 1611 ([46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714)) and 1560

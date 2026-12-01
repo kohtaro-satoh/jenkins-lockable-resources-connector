@@ -145,7 +145,7 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 - **想定どおりの失敗**: いくつかのケースはわざと失敗する。保持中にステップが失敗しても、post ステップは解放しなければならない。
   そうしたジョブには job レベルの `continue-on-error` を付けて run を失敗させず、run の緑・赤は判定ジョブで決める。
   判定ジョブは API で、各ジョブと要所のステップ（post を含む）の結論を期待値と照合し、利用者が頼りにするメッセージを
-  ジョブのログで確かめ、監査ログで、二重に保持されたリソースが無いこと、priority の順、Jenkins と Actions の間の順、
+  ジョブのログで確かめ、E20 では利用者の目に入る警告が注釈に出ていることを確かめ、監査ログで、二重に保持されたリソースが無いこと、priority の順、Jenkins と Actions の間の順、
   単純なロックの取得と解放が 1 回ずつであることを確かめる。
 - 順序を見るケース（E06p、E07）は、数十秒ずれるジョブの開始時刻に頼らない。保持役が先にリソースを取り、
   待ち手はその後に要求し、保持役は `OP=queue` で全員が待っているのを確かめてから解放する。
@@ -184,15 +184,19 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | プラグイン                    | run                                                                                                           | 判定    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61（最新）   | [46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739) | 88 / 88 |
-| 1560.va_b_cd589f23eb_         | [46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278) | 88 / 88 |
+| 1611.vd91dca_329d61（最新）   | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
+| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
 
-（2026-12-01。post ステップがジョブの成否にかかわらず解放する版で、E01〜E20）1 run は約 3 分。どちらの版でも、
+（2026-12-01。post ステップがジョブの成否にかかわらず解放し、再送を info で出す版で、E01〜E20）1 run は約 3 分。どちらの版でも、
 監査ログに二重に保持されたリソースは無く（31 リソース、80 イベント）、priority の順と Jenkins / Actions の順も期待どおりだった。
 E09、E11、E15、E16、E17、E19 の lease は解放されていた（`FAILED`/`RELEASED`。E17 と E19 は STALE になってから）。
 STALE のまま残ったのは E20 だけで、管理者役のステップが解放した。
+E20 のステップの警告の注釈は 2 件（release が届かなかったこと、heartbeat の失敗）だった。
 
 同じワークフローの以前の結果:
+
+- 2026-12-01、再送を info にする前: 1611（[46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)）と 1560（[46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)）で 88 / 88。
+  判定は通ったが、E20 の警告の注釈 10 件はすべて再送で、「解放できなかった」の警告は入っていなかった。いまは判定ジョブがこれを確かめる。
 
 - 2026-11-29、成功時だけ post ステップが解放し、失敗は STALE に残す版（E01〜E19）: 1611（[46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714)）と
   1560（[46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687)）で 84 / 84。
