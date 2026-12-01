@@ -40,7 +40,7 @@ afterEach(() => {
 })
 
 function setup(stage?: LockState['stage']) {
-  const io = new FakeIo(INPUTS)
+  const io = new FakeIo({ ...INPUTS })
   const api = new ScriptedApi()
   api.statusSteps = [{ lockId: 'lock-1', state: 'ACQUIRED' }]
   const daemon = new FakeDaemon()
@@ -90,7 +90,8 @@ describe('runRelease', () => {
     await runRelease(t.deps)
     expect(t.io.failed).toBeUndefined()
     expect(t.events).toEqual(['release', 'stop:released'])
-    expect(t.api.count('status')).toBe(1)
+    // No status check first: the release is sent whatever the lease's state.
+    expect(t.api.count('status')).toBe(0)
     expect(t.api.count('release')).toBe(1)
     expect(readLockState(t.stateFile)?.stage).toBe('released')
     expect(t.io.messages('info')).toEqual(
@@ -120,38 +121,25 @@ describe('runRelease', () => {
     expect(t.daemon.stopped).toEqual([])
   })
 
-  it('does not release a STALE lease (docs/design.md §4.1)', async () => {
+  it('releases a lease that went STALE while the job ran (docs/design.md §4.1)', async () => {
     const t = setup('held')
-    t.api.statusSteps = [{ lockId: 'lock-1', state: 'STALE' }]
-    await runRelease(t.deps)
-    expect(t.api.count('release')).toBe(0)
-    expect(t.daemon.stopped).toHaveLength(1)
-    expect(t.io.failed).toMatch(
-      /lock-1 \(printer\) is STALE on the server.*not released; an administrator must/
-    )
-    expect(readLockState(t.stateFile)?.stage).toBe('stale')
-  })
-
-  it('fails again for a lock it already found STALE', async () => {
-    const t = setup('stale')
-    await runRelease(t.deps)
-    expect(t.api.calls).toEqual([])
-    expect(t.io.failed).toMatch(/is STALE/)
-  })
-
-  it('accepts a lease already released on the server', async () => {
-    const t = setup('held')
-    t.api.statusSteps = [
-      { lockId: 'lock-1', state: 'FAILED', errorCode: 'RELEASED' }
-    ]
+    t.daemon.status = {
+      ...t.daemon.status,
+      attempts: 9,
+      okCount: 3,
+      failCount: 6,
+      terminal: 'LOCK_STALE',
+      terminalAt: t.clock.now() - 10_000
+    }
     await runRelease(t.deps)
     expect(t.io.failed).toBeUndefined()
-    expect(t.api.count('release')).toBe(0)
-    expect(t.daemon.stopped).toHaveLength(1)
-    expect(t.io.messages('warning')).toEqual([
-      expect.stringMatching(/already released on the server/)
-    ])
+    expect(t.events).toEqual(['release', 'stop:released'])
     expect(readLockState(t.stateFile)?.stage).toBe('released')
+    expect(t.io.messages('warning')).toEqual([
+      expect.stringMatching(
+        /answered LOCK_STALE to a heartbeat.*marked the lease STALE; a release from this job still ends it normally/
+      )
+    ])
   })
 
   it('withdraws a request that is still QUEUED', async () => {
@@ -160,17 +148,6 @@ describe('runRelease', () => {
     await runRelease(t.deps)
     expect(t.io.failed).toBeUndefined()
     expect(t.api.count('release')).toBe(1)
-  })
-
-  it('sends the release anyway when the server has no record (404)', async () => {
-    const t = setup('held')
-    t.api.statusSteps = [new RemoteApiError('gone', 404, 'LOCK_NOT_FOUND')]
-    await runRelease(t.deps)
-    expect(t.io.failed).toBeUndefined()
-    expect(t.api.count('release')).toBe(1)
-    expect(t.io.messages('warning')).toEqual([
-      expect.stringMatching(/no record of lock lock-1/)
-    ])
   })
 
   it('retries transient release failures, heartbeating meanwhile', async () => {
@@ -196,37 +173,48 @@ describe('runRelease', () => {
     ])
   })
 
-  it('gives up after 20 attempts: stops the daemon and fails (-> STALE)', async () => {
+  it('gives up after 20 attempts: stops the daemon and only warns', async () => {
     const t = setup('held')
     t.api.releaseSteps = [new RemoteApiError('down', -1)]
     await runRelease(t.deps)
     expect(t.api.count('release')).toBe(20)
     expect(t.events.at(-1)).toBe('stop:release failed')
-    expect(t.io.failed).toMatch(
-      /Release of lock lock-1 \(printer\) failed.*STALE/
-    )
+    expect(t.io.failed).toBeUndefined()
+    // One warning only: the 19 retries are info lines, so that GitHub's limit
+    // of 10 warning annotations per step cannot hide this one.
+    expect(t.io.messages('warning')).toEqual([
+      expect.stringMatching(
+        /Could not release lock lock-1 \(printer\): .*Heartbeats have stopped; the lock step's post step tries the release again/
+      )
+    ])
+    expect(
+      t.io
+        .messages('info')
+        .filter((m) => /failed \(attempt \d+\/20\); retrying/.test(m))
+    ).toHaveLength(19)
     expect(readLockState(t.stateFile)).toMatchObject({
       stage: 'held',
-      releaseError: expect.stringMatching(/Release of lock lock-1/)
+      releaseError: expect.stringMatching(/Could not release lock lock-1/)
     })
   })
 
-  it('does not retry a permanent refusal (403)', async () => {
+  it('without state in this job, says what the server does with the lease', async () => {
+    const t = setup()
+    t.api.releaseSteps = [new RemoteApiError('down', -1)]
+    await runRelease(t.deps)
+    expect(t.io.failed).toBeUndefined()
+    expect(t.io.messages('warning').at(-1)).toMatch(
+      /Could not release lock lock-1: .*marks the lease STALE.*until an administrator releases/
+    )
+  })
+
+  it('does not retry a permanent refusal (403), and only warns', async () => {
     const t = setup('held')
     t.api.releaseSteps = [new RemoteApiError('forbidden', 403)]
     await runRelease(t.deps)
     expect(t.api.count('release')).toBe(1)
-    expect(t.io.failed).toMatch(/forbidden/)
-  })
-
-  it('fails without releasing when the lease cannot be checked', async () => {
-    const t = setup('held')
-    t.api.statusSteps = [new RemoteApiError('down', -1)]
-    await runRelease(t.deps)
-    expect(t.api.count('status')).toBe(20)
-    expect(t.api.count('release')).toBe(0)
-    expect(t.daemon.stopped).toHaveLength(1)
-    expect(t.io.failed).toMatch(/Could not check lock lock-1/)
+    expect(t.io.failed).toBeUndefined()
+    expect(t.io.messages('warning').at(-1)).toMatch(/forbidden/)
   })
 
   it('warns about failed heartbeats', async () => {

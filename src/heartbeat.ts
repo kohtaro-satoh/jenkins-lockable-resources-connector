@@ -5,8 +5,9 @@
  *   like the Jenkins client).
  * - A failed heartbeat is recorded and the loop goes on: the server keeps the
  *   lock, and STALE only follows if heartbeats stay missing for 60 s.
- * - HTTP 410 (LOCK_STALE / LOCK_NOT_FOUND) ends the loop: there is no way back
- *   from STALE, so sending more would be pointless.
+ * - HTTP 410 (LOCK_STALE / LOCK_NOT_FOUND) ends the loop: a heartbeat does not
+ *   bring a lease back from STALE (only the release ends it), so sending more
+ *   would be pointless.
  * - It stops when asked (stop file or signal), and on its own when the lock's
  *   state file says the lock is no longer active or has disappeared (the
  *   runner empties RUNNER_TEMP at the end of the job), so it can never keep a

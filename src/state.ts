@@ -14,14 +14,13 @@ export const STATE_FILE = 'state-file'
 
 /**
  * enqueued: accepted by the server, not handed to the workflow yet
- * held:     handed over; only the release step frees it
+ * held:     handed over; the release step, or post at the end of the job,
+ *           frees it
  * skipped:  skip-if-locked and the resources were busy
- * released: the release step freed it
+ * released: the release step or post freed it
  * withdrawn: the request was taken back before it was handed over
- * stale:    the release step found the lease STALE and left it to an administrator
  */
-export type Stage =
-  'enqueued' | 'held' | 'skipped' | 'released' | 'withdrawn' | 'stale'
+export type Stage = 'enqueued' | 'held' | 'skipped' | 'released' | 'withdrawn'
 
 /** Stages in which the daemon should keep sending heartbeats. */
 export const ACTIVE_STAGES: ReadonlySet<Stage> = new Set(['enqueued', 'held'])
@@ -46,7 +45,7 @@ export interface LockState {
   endedAt?: number
   resources?: string[]
   daemon?: DaemonInfo
-  /** Set when the release step ran but could not release the lock. */
+  /** Set when a release did not get through; post tries again. */
   releaseError?: string
 }
 

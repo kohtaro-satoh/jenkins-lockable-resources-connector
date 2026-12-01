@@ -56,9 +56,8 @@ const releaseInputs = (lockId: string) => ({
   ...connection(),
   'lock-id': lockId
 })
-/** The post step reads the job status from an input (action.yml). */
-const postInputs = (jobStatus: 'success' | 'failure' | 'cancelled') =>
-  lockInputs({ 'job-status': jobStatus })
+/** The post step gets the lock step's inputs. */
+const postInputs = () => lockInputs()
 
 describe('lock -> later steps -> release -> post', () => {
   it('holds the lock with heartbeats and releases it exactly once', async () => {
@@ -106,7 +105,7 @@ describe('lock -> later steps -> release -> post', () => {
     await sleep(1_500)
     expect(server.heartbeats('lock-1')).toBe(heartbeats)
 
-    const post = await runner.run('post', postInputs('success'), {
+    const post = await runner.run('post', postInputs(), {
       state: main.state
     })
     expect(post.code).toBe(0)
@@ -115,20 +114,24 @@ describe('lock -> later steps -> release -> post', () => {
     expect(runner.readLockFile('lock-1').stage).toBe('released')
   })
 
-  it('no release step, the job succeeded: post releases the lock', async () => {
+  // The post step does not look at how the job went: a step that failed or a
+  // cancelled job ends the same way, like the end of a Jenkins lock() body.
+  it('no release step: post releases the lock at the end of the job', async () => {
     const main = await runner.run('main', lockInputs())
     expect(main.code).toBe(0)
     const [pid] = runner.daemonPids()
     await sleep(1_500)
     expect(server.heartbeats('lock-1')).toBeGreaterThanOrEqual(2)
 
-    const post = await runner.run('post', postInputs('success'), {
+    const post = await runner.run('post', postInputs(), {
       state: main.state
     })
     expect(post.code).toBe(0)
-    expect(post.output).toMatch(/The job succeeded; releasing lock lock-1/)
+    expect(post.output).toMatch(
+      /Releasing lock lock-1 \(printer\) at the end of the job/
+    )
     expect(post.output).toMatch(/Released lock lock-1 \(printer\)/)
-    expect(post.output).not.toMatch(/::warning::.*heartbeat/i)
+    expect(post.output).not.toMatch(/::warning::/)
     expect(server.releases('lock-1')).toBe(1)
     expect(server.record('lock-1')).toMatchObject({
       state: 'FAILED',
@@ -141,39 +144,34 @@ describe('lock -> later steps -> release -> post', () => {
     expect(runner.readLockFile('lock-1').stage).toBe('released')
   })
 
-  it.each(['failure', 'cancelled'] as const)(
-    'job %s: post stops the heartbeats, sends no release, only warns',
-    async (jobStatus) => {
-      const main = await runner.run('main', lockInputs())
-      expect(main.code).toBe(0)
-      const [pid] = runner.daemonPids()
-      await sleep(1_500)
-      expect(server.heartbeats('lock-1')).toBeGreaterThanOrEqual(2)
+  it('a release that does not get through only warns, and post tries again', async () => {
+    const main = await runner.run('main', lockInputs())
+    expect(main.code).toBe(0)
+    // 20 attempts: the release step gives up; then post gets through.
+    server.options.releaseFailures = 20
+    const release = await runner.run('release', releaseInputs('lock-1'))
+    expect(release.code).toBe(0)
+    expect(release.output).not.toMatch(/::error::/)
+    expect(release.output).toMatch(
+      /::warning::Could not release lock lock-1 \(printer\): .*post step tries the release again/
+    )
+    expect(runner.readLockFile('lock-1').stage).toBe('held')
 
-      // A later step failed (or the job was cancelled), so the release step
-      // did not run.
-      const post = await runner.run('post', postInputs(jobStatus), {
-        state: main.state
-      })
-      expect(post.code).toBe(0)
-      expect(post.output).toMatch(
-        /::warning::Lock lock-1 \(printer\) was not released because the job (failed|was cancelled)/
-      )
-      expect(post.output).not.toMatch(/::error::/)
-      expect(server.releases()).toBe(0)
-      await waitFor(() => !isAlive(pid!), 5_000, 'daemon to exit')
-
-      const heartbeats = server.heartbeats('lock-1')
-      await sleep(1_500)
-      expect(server.heartbeats('lock-1')).toBe(heartbeats)
-      expect(server.record('lock-1').state).toBe('ACQUIRED') // -> STALE on a real server
-    }
-  )
+    const post = await runner.run('post', postInputs(), {
+      state: main.state
+    })
+    expect(post.code).toBe(0)
+    expect(post.output).toMatch(/\(the release step could not\)/)
+    expect(server.record('lock-1')).toMatchObject({
+      state: 'FAILED',
+      errorCode: 'RELEASED'
+    })
+  })
 
   it('post finds the lock even when the saved state did not reach it', async () => {
     const main = await runner.run('main', lockInputs())
     expect(main.code).toBe(0)
-    const post = await runner.run('post', postInputs('success'), { state: {} })
+    const post = await runner.run('post', postInputs(), { state: {} })
     expect(post.code).toBe(0)
     expect(post.output).toMatch(/saved state is missing/)
     expect(server.releases('lock-1')).toBe(1)
@@ -194,7 +192,7 @@ describe('skip-if-locked', () => {
 
     const release = await runner.run('release', releaseInputs('lock-1'))
     expect(release.code).toBe(0)
-    const post = await runner.run('post', postInputs('success'), {
+    const post = await runner.run('post', postInputs(), {
       state: main.state
     })
     expect(post.code).toBe(0)
@@ -215,7 +213,7 @@ describe('before the hand-over', () => {
     const main = await step.done
     expect(main.code).not.toBe(0)
 
-    const post = await runner.run('post', postInputs('cancelled'), {
+    const post = await runner.run('post', postInputs(), {
       state: main.state
     })
     expect(post.code).toBe(0)
@@ -244,7 +242,7 @@ describe('before the hand-over', () => {
     expect(main.code).toBe(1)
     expect(main.output).toMatch(/UNKNOWN_RESOURCE.*exposeLabel/)
     expect(runner.daemonPids()).toEqual([])
-    const post = await runner.run('post', postInputs('failure'), {
+    const post = await runner.run('post', postInputs(), {
       state: main.state
     })
     expect(post.code).toBe(0)
@@ -262,37 +260,47 @@ describe('before the hand-over', () => {
   })
 })
 
+// The holder's release ends a STALE lease normally (the plugin's design: the
+// heartbeats were lost for a while, and only the holder knows the lockId).
 describe('a STALE lease (docs/design.md §4.1)', () => {
-  it('the release step refuses to release it and fails', async () => {
+  it('the release step releases it', async () => {
+    const main = await runner.run('main', lockInputs())
+    expect(main.code).toBe(0)
+    server.markStale('lock-1')
+    // The daemon's next heartbeat is answered 410 LOCK_STALE.
+    await waitFor(
+      () => runner.daemonPids().every((pid) => !isAlive(pid)),
+      5_000,
+      'daemon to stop on LOCK_STALE'
+    )
+
+    const release = await runner.run('release', releaseInputs('lock-1'))
+    expect(release.code).toBe(0)
+    expect(release.output).toMatch(/Released lock lock-1 \(printer\)/)
+    expect(release.output).toMatch(
+      /::warning::The server answered LOCK_STALE to a heartbeat for lock lock-1/
+    )
+    expect(server.releases('lock-1')).toBe(1)
+    expect(server.record('lock-1')).toMatchObject({
+      state: 'FAILED',
+      errorCode: 'RELEASED'
+    })
+  })
+
+  it('so does post at the end of the job', async () => {
     const main = await runner.run('main', lockInputs())
     expect(main.code).toBe(0)
     server.markStale('lock-1')
 
-    const release = await runner.run('release', releaseInputs('lock-1'))
-    expect(release.code).toBe(1)
-    expect(release.output).toMatch(/is STALE on the server/)
-    expect(server.releases()).toBe(0)
-
-    // The failed release step failed the job.
-    const post = await runner.run('post', postInputs('failure'), {
+    const post = await runner.run('post', postInputs(), {
       state: main.state
     })
     expect(post.code).toBe(0)
-    expect(server.releases()).toBe(0)
-    expect(server.record('lock-1').state).toBe('STALE')
-  })
-
-  it('post does not release it either, even when the job succeeded', async () => {
-    const main = await runner.run('main', lockInputs())
-    expect(main.code).toBe(0)
-    server.markStale('lock-1')
-
-    const post = await runner.run('post', postInputs('success'), {
-      state: main.state
+    expect(post.output).not.toMatch(/::error::/)
+    expect(server.releases('lock-1')).toBe(1)
+    expect(server.record('lock-1')).toMatchObject({
+      state: 'FAILED',
+      errorCode: 'RELEASED'
     })
-    expect(post.code).toBe(1)
-    expect(post.output).toMatch(/::error::Lock lock-1 .*is STALE on the server/)
-    expect(server.releases()).toBe(0)
-    expect(server.record('lock-1').state).toBe('STALE')
   })
 })

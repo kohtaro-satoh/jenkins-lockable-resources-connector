@@ -24,14 +24,14 @@ Four layers, from fast and local to slow and real. The design they check is in
 - **Acquire state machine** (`session.ts`): QUEUED → ACQUIRED, SKIPPED,
   FAILED, 503 retries and their deadline, 404 / 410, 19 failed polls in a row
   carry on and 20 fail, cancel while waiting.
-- **Post step:** per stage and job status it withdraws (`enqueued`),
-  releases (`held`, job `success`) with the release step's checks and retries,
-  stops the heartbeats and only warns (`held` and any other job status, an
-  empty or unexpected one included, or after a failed release step), or does
-  nothing (`released`, `skipped`, `withdrawn`). That such a `held` lock never
-  gets a release is a test of its own.
-- **Release step:** the state check (STALE, already released, no record),
-  retries up to the limit, stopping the heartbeats on success and on giving up.
+- **Post step:** per stage it withdraws (`enqueued`), releases (`held`,
+  whatever the job did, also after a release step that could not get through)
+  with the release step's retries, or does nothing (`released`, `skipped`,
+  `withdrawn`). A release that does not get through, a 403 and missing
+  connection inputs only warn.
+- **Release step:** no state check before the release (a lease that went
+  STALE is released), retries up to the limit, stopping the heartbeats on
+  success and on giving up; giving up only warns.
 - **Inputs:** type errors, a `variable` starting with `GITHUB_` / `RUNNER_`,
   unknown `extra` keys, an empty token.
 - **Heartbeat process:** the stop file, the state-file watchdog, signals,
@@ -48,16 +48,14 @@ row, any heartbeat status, 503. The client's intervals are scaled by
 
 - lock → heartbeat process → release → post: heartbeats keep coming, stop
   after the release, and exactly one release arrives.
-- A successful job without a release step: lock → heartbeat process → post
-  with job status `success`. The post step releases, exactly once, and the
-  heartbeats stop.
-- A failed or cancelled job: lock → heartbeat process → post, no release step.
-  The post step stops the heartbeats, succeeds with a warning, and **no
-  release arrives**.
+- No release step: lock → heartbeat process → post. The post step releases,
+  exactly once, and the heartbeats stop. (The post step does not look at the
+  job status, so there is one case for success, failure and cancel.)
+- A release step whose release does not get through (20 failures): it warns
+  and succeeds, and the post step releases.
+- A STALE lease: the release step, and the post step, release it.
 - Post finds the lock even if the saved state did not reach it; skip; cancel
-  while queued; a refused request; a paused server (503); a STALE lease that
-  neither the release step nor the post step of a successful job may
-  release.
+  while queued; a refused request; a paused server (503).
 
 CI runs them on ubuntu, windows and macos.
 
@@ -73,7 +71,9 @@ GitHub-hosted ubuntu, windows and macos runners
 started to release on success
 ([run 46149306397](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46149306397),
 [run 46149308830](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46149308830),
-2026-11-28) and holds as well.
+2026-11-28) and holds as well. Since 2026-12-01 the post step releases
+whatever the job's outcome and no longer reads the job status, so item 7 is
+kept as a record only.
 
 | Assumption                                                                 | Result                                                                                                                                                         |
 | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -96,8 +96,9 @@ Also seen:
   post, even when main was killed.
 - Post steps run in reverse order, and a failed post step counts for the ones
   after it (item 7, `status-post-chain`).
-- The lock step's log header lists `job-status: success` among its inputs:
-  the default is evaluated for main too.
+- While the `job-status` input existed, the lock step's log header listed
+  `job-status: success` among its inputs: the default is evaluated for main
+  too.
 - Self-hosted runners were not checked; `node24` support depends on their
   version.
 
@@ -167,16 +168,17 @@ Jenkins would be open to anyone.
   1. `preflight`: version check, `OP=reset`, start time
   2. the cases below marked "parallel"
   3. E12 alone: pausing new requests affects the whole server
-  4. `verify-failures`: the leases left by the failing cases (STALE or
-     released), then `OP=release-stale`
+  4. `verify-failures`: what the failure cases left (released leases, and
+     E20's STALE one), then `OP=release-stale`
   5. `judge`
   6. `cleanup` (always): `OP=reset`
-- **Expected failures.** Several cases fail on purpose: a job that fails
-  while holding must leave a STALE lease. Those jobs carry job-level
+- **Expected failures.** Several cases fail on purpose: a step fails while
+  the lock is held, and the post step must still release it. Those jobs carry job-level
   `continue-on-error`, so the run is not failed by them, and the run's colour
   comes from the judge. The judge compares every job and the steps that
   matter, post steps included, with the expected conclusions through the API;
-  reads the job logs for the messages users rely on; and checks the audit
+  reads the job logs for the messages users rely on, and E20's annotations
+  for the warning users would see; and checks the audit
   trail: no resource held twice, the priority order, the order between Jenkins
   and Actions, one acquisition and one release per simple lock.
 - Cases whose order matters (E06p, E07) do not rely on job start times, which
@@ -197,17 +199,18 @@ Jenkins would be open to anyone.
 | E06p | priority 0 asks, then priority 10 asks, while a third job holds the resource                                 | priority 10 is served first                                                                                                   | ubuntu ×3                  | parallel |
 | E07  | a Jenkins pipeline holds a resource the action waits for, and the other way round                            | one queue for both, in order (audit trail)                                                                                    | ubuntu                     | parallel |
 | E08  | a waiting lock step cut off by `timeout-minutes`                                                             | the lock step withdraws on the runner's signal; nothing left in the queue, before the post step runs                          | ubuntu, windows, macos     | parallel |
-| E09  | a later step fails while holding                                                                             | no release; the post step succeeds with a warning; STALE after the job | ubuntu                     | parallel |
+| E09  | a later step fails while holding                                                                             | the post step releases at the end of the job; FREE                                                                            | ubuntu                     | parallel |
 | E10  | a later step takes 75 s while holding                                                                        | not STALE: the heartbeats keep the lease                                                                                      | ubuntu, windows, macos     | parallel |
-| E11  | a successful job without a release step                                                                      | the post step releases at the end of the job; the job succeeds | ubuntu                     | parallel |
+| E11  | a successful job without a release step                                                                      | the post step releases at the end of the job; the job succeeds                                                                | ubuntu                     | parallel |
 | E12  | new requests paused, resumed 30 s later                                                                      | the lock step waits through 503 and then acquires                                                                             | ubuntu                     | alone    |
 | E13  | unexposed resource, wrong token, user without RemoteUse, `http://` URL (redirected), wrong context path      | 404 / 401 / 403 / redirect / 404, each at once and with its hint                                                              | ubuntu                     | parallel |
 | E14  | —                                                                                                            | covered by running E01, E02, E08 and E10 on three OSes                                                                        | —                          | —        |
-| E15  | a later step cut off by `timeout-minutes` while holding                                                      | like E09: no release, a warning; STALE | ubuntu                     | parallel |
+| E15  | a later step cut off by `timeout-minutes` while holding                                                      | like E09: the post step releases                                                                                              | ubuntu                     | parallel |
 | E16  | release step with `if: always()`, a later step fails                                                         | released; FREE                                                                                                                | ubuntu                     | parallel |
-| E17  | the heartbeat process is killed; release 70 s later                                                          | the release step finds the lease STALE and fails without releasing                                                            | ubuntu                     | parallel |
+| E17  | the heartbeat process is killed; release 70 s later                                                          | the release step ends the STALE lease normally; FREE                                                                          | ubuntu                     | parallel |
 | E18  | the runner loses the server (iptables): 30 s while holding, 15 s during the release                          | heartbeat failures are recorded but the lease survives; the release retries and succeeds                                      | ubuntu                     | parallel |
-| E19  | like E17, but no release step: every step succeeds while the lease is STALE | the post step finds the lease STALE and fails without releasing | ubuntu | parallel |
+| E19  | like E17, but no release step                                                                                | the post step ends the STALE lease at the end of the job                                                                      | ubuntu                     | parallel |
+| E20  | the runner loses the server (iptables) until the end of the job, no release step                             | the post step retries, then only warns; the job succeeds; the lease is left STALE for an administrator                        | ubuntu                     | parallel |
 
 Not covered: orderings other than priority (the server's job, covered by the
 plugin's tests); behaviour across a Jenkins restart (remote records live in
@@ -218,19 +221,32 @@ self-hosted runner on a public repository is a risk, so none is attached).
 
 | Plugin                        | Run                                                                                                           | Judge   |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61 (latest)  | [46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714) | 84 / 84 |
-| 1560.va_b_cd589f23eb_         | [46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687) | 84 / 84 |
+| 1611.vd91dca_329d61 (latest)  | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
+| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
 
-(2026-11-29, with the post step releasing on success, E19 included.) A run
-takes about 3 minutes. On both versions the audit trail
-showed no resource held twice (78 events on 31 resources), and the priority
-and Jenkins/Actions orders were as expected. The leases of E09, E15, E17 and E19
-were STALE, and those of E11 (released by the post step) and E16 were released
-(`FAILED`/`RELEASED`, or already gone).
+(2026-12-01, with the post step releasing whatever the job's outcome, E01–E20,
+retries logged as info.)
+A run takes about 3 minutes. On both versions the audit trail showed no
+resource held twice (80 events on 31 resources), and the priority and
+Jenkins/Actions orders were as expected. The leases of E09, E11, E15, E16, E17
+and E19 were released (`FAILED`/`RELEASED`), E17's and E19's after going
+STALE; only E20's was left STALE, and the administrator step released it.
+E20's step had two warning annotations: the release that did not get through,
+and the heartbeat failures.
 
-Before that change (2026-11-26, E01–E18) the same workflow passed 77 / 77 on
-1611 ([45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249))
-and 1560 ([45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)).
+Earlier runs of the same workflow:
+
+- 2026-12-01, before retries were logged as info: 88 / 88 on 1611
+  ([46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)) and 1560 ([46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)).
+  The judge passed, but E20's 10 warning annotations were all retries, and
+  the "could not release" warning was not among them; the judge now checks
+  for it.
+
+- 2026-11-29, the post step releasing only on success, failures left STALE
+  (E01–E19): 84 / 84 on 1611 ([46202317714](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46202317714)) and 1560
+  ([46201938687](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46201938687)).
+- 2026-11-26, the release step required (E01–E18): 77 / 77 on 1611
+  ([45732853249](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45732853249)) and 1560 ([45733313311](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/45733313311)).
 
 Learned on the way:
 

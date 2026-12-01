@@ -18,16 +18,16 @@ Nothing has been released yet. The first release will contain:
   `resource-select-strategy`, `skip-if-locked`, `extra`, `priority`,
   `timeout-for-allocate-resource`, `timeout-unit`, `reason`).
 - The release sub-action (`/release`), to release a lock as soon as the job is
-  done with it. It refuses to release a lease that is already STALE and
-  retries transient failures for about 60 s.
+  done with it. Like the plugin's own client it sends the release without
+  checking the lease first (the holder's release ends a STALE lease
+  normally), retries transient failures for about 60 s, and only warns if the
+  release does not get through.
 - A heartbeat process that keeps the lease alive while the lock is held.
-- The post step: at the end of a job that succeeded, releases a lock still
-  held, with the same checks as the release step; after a failure or a
-  cancellation, does not release it but stops the heartbeats, so that the
-  lease goes STALE for an administrator to check, and only warns (the job has
-  already failed); withdraws requests that were never handed over. It reads
-  the job status from the internal `job-status` input (default
-  `${{ job.status }}`).
+- The post step: at the end of the job, whether it succeeded, failed or was
+  cancelled, releases a lock still held, as the release step does (like the
+  end of a Jenkins `lock()` block); withdraws requests that were never handed
+  over. A lease is left STALE for an administrator only when no release
+  reaches the server; that only warns.
 - README advice on keeping the locked part of a job short.
 - Server URL and user name from the `LOCKABLE_RESOURCES_SERVER_URL` and
   `LOCKABLE_RESOURCES_USERNAME` environment variables; the token only from the
@@ -41,5 +41,5 @@ Nothing has been released yet. The first release will contain:
 
 - Unit and integration tests in CI on Linux, Windows and macOS.
 - Runner behaviour the design relies on, checked on GitHub-hosted runners.
-- End-to-end tests (19 cases) against lockable-resources 1560 and 1611.
+- End-to-end tests (20 cases) against lockable-resources 1560 and 1611.
   See [docs/testing.md](docs/testing.md).

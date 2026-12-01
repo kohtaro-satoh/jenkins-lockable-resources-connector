@@ -6,7 +6,12 @@ export interface RetryOptions {
   attempts: number
   intervalMs: number
   clock: Clock
-  log: Pick<Logger, 'warning'>
+  /**
+   * Each retried attempt is logged as info, not as a warning: GitHub keeps at
+   * most 10 warning annotations per step, and 19 retries would push out the
+   * warning the caller gives when the attempts run out.
+   */
+  log: Pick<Logger, 'info'>
   /** For log lines, e.g. "Release of lock abc". */
   what: string
 }
@@ -27,7 +32,7 @@ export async function withRetry<T>(
       ) {
         throw e
       }
-      o.log.warning(
+      o.log.info(
         `${o.what} failed (attempt ${attempt}/${o.attempts}); retrying: ${errorMessage(e)}`
       )
       await o.clock.sleep(o.intervalMs)
