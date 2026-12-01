@@ -1,9 +1,7 @@
 name: Jenkins Lockable Resources Connector
 description: >-
-  Lock resources defined on a Jenkins controller (lockable-resources plugin)
-  from a GitHub Actions job, in the same queue as Jenkins lock() steps. The
-  lock is released at the end of the job, or earlier with the release
-  sub-action.
+  Lock resources of the Jenkins lockable-resources plugin from GitHub Actions,
+  in the same queue as Jenkins lock() steps.
 author: kohtaro-satoh
 branding:
   icon: lock
