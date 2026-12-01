@@ -20,7 +20,7 @@ _**現在、本 Action はプレリリース (0.x) 版です。v1.0 までは入
 
 ### Jenkins 側の準備
 
-[プラグイン README](https://plugins.jenkins.io/lockable-resources/) の [On the server (the controller that owns the resource)
+[lockable-resources-plugin README](https://plugins.jenkins.io/lockable-resources/) の [On the server (the controller that owns the resource)
 ](https://plugins.jenkins.io/lockable-resources/#plugin-content-on-the-server-the-controller-that-owns-the-resource) を参照ください。
 
 1. remote API を有効にし、**expose label** を設定します。GitHub Actions からロックさせたいリソースにそのラベルを付加します。
