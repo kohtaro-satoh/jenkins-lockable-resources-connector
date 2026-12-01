@@ -1,7 +1,7 @@
 {
   "name": "jenkins-lockable-resources-connector",
   "description": "GitHub Action client for the remote API of the Jenkins lockable-resources plugin (delegated mode)",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "author": "kohtaro-satoh",
   "license": "MIT",
   "private": true,

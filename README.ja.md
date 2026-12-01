@@ -10,8 +10,6 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 
 本 Action の占有要求は Jenkins [lockable-resources](https://plugins.jenkins.io/lockable-resources/) の Remote Server 機能向けに発行され、Jenkins Pipeline の `lock()` ステップの要求と **同じキュー** に積まれ、同等・同格の規則 (label、priority、quantity) のもとでリソースを占有することができます。
 
-_**現在、本 Action はプレリリース (0.x) 版です。v1.0 までは入力パラメーターや挙動が変わることがあります。**_
-
 ## 必要なもの
 
 - Jenkins コントローラー (リソースを管理し、本 Action の占有要求・解放要求 (REST) を受け付けて処理をするサーバー)
@@ -40,7 +38,7 @@ jobs:
       LOCKABLE_RESOURCES_USERNAME: ${{ vars.LOCKABLE_RESOURCES_USERNAME }}
     steps:
       # 各種規則を添えてリソースの占有要求を出します (占有できるまでブロックします)
-      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
           label: plc
@@ -84,7 +82,7 @@ heartbeat が 60 秒途絶えると、Jenkins サーバーはそのリソース�
 ### 占有要求をブロックせずにいわゆる try 型で実行する (skip-if-locked)
 
 ```yaml
-- uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
   id: lock
   with:
     token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -104,14 +102,14 @@ heartbeat が 60 秒途絶えると、Jenkins サーバーはそのリソース�
 どのリソースもジョブの終わりの post ステップが解放します。
 
 ```yaml
-- uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
   id: board
   with:
     token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
     label: board
     quantity: 1
     variable: BOARD
-- uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
   id: license
   with:
     token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -157,7 +155,7 @@ jobs:
           name: firmware
 
       # リソースは必要になった時点で占有要求する
-      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
         id: lock
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -170,7 +168,7 @@ jobs:
 
       # (ここで解放しなくとも flash ジョブの post ステップで解放されるけど)
       # リソースが不要になったら即時解放がおすすめ
-      - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@<commit-sha>
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@v1
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
           lock-id: ${{ steps.lock.outputs.lock-id }}
@@ -187,6 +185,7 @@ jobs:
 ジョブ内でリソースが利用済み (不要) となったら、直ちに解放のステップで明示的にリソースを解放することを推奨します。
 ジョブの終わりを待たずに解放することで、他のジョブや Jenkins Pipeline を待たせる時間が短くなります。
 
+- 占有要求のステップと解放のステップには同じ版 (例: どちらも `@v1`) を指定してください。解放のステップは、占有要求のステップがランナーに残した情報を読みます。
 - 解放のステップには、占有要求のステップの出力パラメーター `lock-id` を渡します。解放のステップより後のステップでは、そのリソースを使用できません。
 - 解放のステップの解放要求に応答が無かった、またはエラー応答が返った場合は、post ステップがジョブの終わりにもう一度暗黙的解放要求を試行します。
 - 複数リソースの解放は、それぞれの占有要求で受け取った `lock-id` を使って個別に解放します。
@@ -279,6 +278,7 @@ extra: |
 - `http://` の URL でも動作しますが、Basic 認証で token が平文で流れるため警告が出ます
 - リダイレクトには従いません。認証情報が別の URL に送られることはありません
 - 自己署名証明書には `NODE_EXTRA_CA_CERTS` を設定してください。証明書の検証を切るオプションはありません
+- サンプルでは `@v1` を指定していますが、GitHub はサードパーティの Action をコミット SHA で固定することを推奨しています (例: `@<commit-sha> # v1.0.0`)。Dependabot はこの形式でも更新できます
 
 ## 仕組み
 

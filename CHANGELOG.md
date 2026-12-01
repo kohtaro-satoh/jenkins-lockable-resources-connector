@@ -6,7 +6,9 @@ All notable changes to this action. The format follows
 
 ## [Unreleased]
 
-Nothing has been released yet. The first release will contain:
+## [1.0.0] - 2026-12-01
+
+The first release.
 
 ### Added
 

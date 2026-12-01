@@ -10,8 +10,6 @@ Resources you want to lock must be defined and managed in the [lockable-resource
 
 Acquire requests from this action are sent to the Remote Server feature of Jenkins [lockable-resources](https://plugins.jenkins.io/lockable-resources/), enter the **same queue** as Jenkins Pipeline `lock()` steps, and acquire resources under the same rules (`label`, `priority`, `quantity`).
 
-_**This action is currently a pre-release (0.x). Input parameters and behavior may change before v1.0.**_
-
 ## Prerequisites
 
 - A Jenkins controller that manages the resources and handles acquire and release requests (REST) from this action.
@@ -39,7 +37,7 @@ jobs:
       LOCKABLE_RESOURCES_USERNAME: ${{ vars.LOCKABLE_RESOURCES_USERNAME }}
     steps:
       # Send an acquire request with your rules (blocks until acquired)
-      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
           label: plc
@@ -80,7 +78,7 @@ To release resources before the job ends, see [Keep lock windows short (from acq
 ### Non-blocking try-style acquire (`skip-if-locked`)
 
 ```yaml
-- uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
   id: lock
   with:
     token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -97,14 +95,14 @@ With `skip-if-locked: true`, the step does not block waiting for resources locke
 You can call this action in separate steps to acquire multiple sets of resources, distinguishing them by each step's `id`. All of them are released by the post step at the end of the job.
 
 ```yaml
-- uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
   id: board
   with:
     token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
     label: board
     quantity: 1
     variable: BOARD
-- uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
   id: license
   with:
     token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -148,7 +146,7 @@ jobs:
           name: firmware
 
       # Acquire once we actually need the resource
-      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@<commit-sha>
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
         id: lock
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
@@ -161,7 +159,7 @@ jobs:
 
       # (The flash job's post step would release it at the end anyway,
       #  but releasing as soon as you're done is recommended)
-      - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@<commit-sha>
+      - uses: kohtaro-satoh/jenkins-lockable-resources-connector/release@v1
         with:
           token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
           lock-id: ${{ steps.lock.outputs.lock-id }}
@@ -177,6 +175,7 @@ jobs:
 
 Once a job is done with a resource, releasing it explicitly right away is recommended so other jobs and Jenkins Pipelines don't wait longer than necessary.
 
+- Use the same version for the acquire step and the release step (e.g., `@v1` for both); the release step reads what the acquire step left on the runner.
 - Pass the `lock-id` output parameter from the acquire step to the release step. You cannot use the resource in steps after the release step.
 - If the release request in the release step gets no response or an error response, the post step sends an implicit release request again at the end of the job.
 - To release multiple sets of resources, release each one separately using the `lock-id` returned by its acquire step.
@@ -267,6 +266,7 @@ This action does not print property values itself, but the runner lists variable
 - `http://` URLs work, but trigger a warning because Basic auth sends the token in plain text.
 - Redirects are not followed, so credentials are never sent to another URL.
 - Set `NODE_EXTRA_CA_CERTS` for self-signed certificates; there is no option to disable certificate verification.
+- The examples use `@v1`, but GitHub recommends pinning third-party actions to a commit SHA (e.g., `@<commit-sha> # v1.0.0`); Dependabot can update that form too.
 
 ## How it works
 
