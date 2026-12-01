@@ -180,9 +180,18 @@ describe('runRelease', () => {
     expect(t.api.count('release')).toBe(20)
     expect(t.events.at(-1)).toBe('stop:release failed')
     expect(t.io.failed).toBeUndefined()
-    expect(t.io.messages('warning').at(-1)).toMatch(
-      /Could not release lock lock-1 \(printer\): .*Heartbeats have stopped; the lock step's post step tries the release again/
-    )
+    // One warning only: the 19 retries are info lines, so that GitHub's limit
+    // of 10 warning annotations per step cannot hide this one.
+    expect(t.io.messages('warning')).toEqual([
+      expect.stringMatching(
+        /Could not release lock lock-1 \(printer\): .*Heartbeats have stopped; the lock step's post step tries the release again/
+      )
+    ])
+    expect(
+      t.io
+        .messages('info')
+        .filter((m) => /failed \(attempt \d+\/20\); retrying/.test(m))
+    ).toHaveLength(19)
     expect(readLockState(t.stateFile)).toMatchObject({
       stage: 'held',
       releaseError: expect.stringMatching(/Could not release lock lock-1/)

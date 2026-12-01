@@ -30953,7 +30953,7 @@ async function withRetry(fn, o) {
                 attempt >= o.attempts) {
                 throw e;
             }
-            o.log.warning(`${o.what} failed (attempt ${attempt}/${o.attempts}); retrying: ${errorMessage(e)}`);
+            o.log.info(`${o.what} failed (attempt ${attempt}/${o.attempts}); retrying: ${errorMessage(e)}`);
             await o.clock.sleep(o.intervalMs);
         }
     }

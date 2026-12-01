@@ -205,6 +205,15 @@ const EXPECTED = [
         ],
         excludes: [/Released lock/]
       }
+    ],
+    // GitHub keeps 10 warning annotations per step: the retries must not
+    // push this one out (they are info lines).
+    annotations: [
+      {
+        what: 'E20: the "could not release" warning is an annotation',
+        level: 'warning',
+        message: /Could not release lock .*marks the lease STALE/
+      }
     ]
   },
   {
@@ -342,6 +351,19 @@ async function checkJobs() {
           `${n} occurrence(s)`
         )
       }
+    }
+    for (const a of exp.annotations ?? []) {
+      const list = await gh(
+        `/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`
+      )
+      const found = list.some(
+        (x) => x.annotation_level === a.level && a.message.test(x.message)
+      )
+      record(
+        `${exp.job}: ${a.what}`,
+        found,
+        found ? '' : `${list.length} annotations, none matching ${a.message}`
+      )
     }
   }
 }

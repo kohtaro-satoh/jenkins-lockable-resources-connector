@@ -176,9 +176,11 @@ describe('runPost: held', () => {
     expect(t.api.count('release')).toBe(20)
     expect(t.events.at(-1)).toBe('stop:release failed')
     expect(t.io.failed).toBeUndefined()
-    expect(t.io.messages('warning').at(-1)).toMatch(
-      /Could not release lock lock-1 \(printer\): .*marks the lease STALE.*until an administrator releases/
-    )
+    expect(t.io.messages('warning')).toEqual([
+      expect.stringMatching(
+        /Could not release lock lock-1 \(printer\): .*marks the lease STALE.*until an administrator releases/
+      )
+    ])
     expect(t.io.summaries.join('')).toMatch(
       /Not released: STALE until an administrator releases it/
     )

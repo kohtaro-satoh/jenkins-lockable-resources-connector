@@ -452,6 +452,11 @@ combination of the inputs.
   warnings from the heartbeat log (a heartbeat answered `LOCK_STALE` says that
   the lease went STALE while the job ran and that the release still ends it);
   a table in the job summary.
+- A retried attempt (release, withdrawal) is an info line, not a warning.
+  GitHub keeps at most 10 warning annotations per step, and up to 19 retry
+  warnings would push out the one that matters (the release did not get
+  through, an administrator must release the lease). Warnings are kept for
+  outcomes.
 
 ## 6. Failure handling
 
