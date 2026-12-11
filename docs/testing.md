@@ -32,8 +32,16 @@ Four layers, from fast and local to slow and real. The design they check is in
 - **Release step:** no state check before the release (a lease that went
   STALE is released), retries up to the limit, stopping the heartbeats on
   success and on giving up; giving up only warns.
+- **Update step** (`update.ts`): it sends the inputs given, under the step's
+  option names, and nothing else; it sends options that do not go together as
+  they are, without checks of its own; `enable: true` sends
+  `"disabledCause": null`; a 4xx is not retried and fails with the server's
+  message; the explanations for 410 and for a 404 without an errorCode;
+  transient failures are retried, and it fails at the limit.
 - **Inputs:** type errors, a `variable` starting with `GITHUB_` / `RUNNER_`,
-  unknown `extra` keys, an empty token.
+  unknown `extra` keys, an empty token. The update inputs always include
+  defaults, unset values, empty strings, blanks and `false`, and `enable`
+  together with `disabled-cause` is refused.
 - **Heartbeat process:** the stop file, the state-file watchdog, signals,
   aborting a heartbeat in flight, not recreating a removed directory.
 
@@ -54,6 +62,11 @@ row, any heartbeat status, 503. The client's intervals are scaled by
 - A release step whose release does not get through (20 failures): it warns
   and succeeds, and the post step releases.
 - A STALE lease: the release step, and the post step, release it.
+- Update: it changes a resource the lock holds and leaves the heartbeat
+  process and the lease alone; a resource the lock does not hold fails with
+  `RESOURCE_NOT_HELD`, and after post's release it fails with 410. Against a
+  server without the call (a 404 without an errorCode) it fails after one
+  attempt and asks for the plugin to be updated.
 - Post finds the lock even if the saved state did not reach it; skip; cancel
   while queued; a refused request; a paused server (503).
 

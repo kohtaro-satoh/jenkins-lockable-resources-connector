@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
-export type Script = 'main' | 'post' | 'release'
+export type Script = 'main' | 'post' | 'release' | 'update'
 
 export interface StepResult {
   code: number | null

@@ -6,6 +6,19 @@ All notable changes to this action. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The update sub-action (`/update`), for the plugin's remote `updateLock`
+  ([jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154)):
+  changes a resource that a lock of this action holds, with the options of
+  the `updateLock` step (`disabled-cause`, `enable`, `set-note`,
+  `set-labels`, `add-labels`, `remove-labels`, `create-resource`,
+  `delete-resource`). Typically, a job disables a resource it found broken
+  before the resource is released. Like the plugin's client it sends the
+  options as given and leaves every check to the server, and a failure fails
+  the step; transient failures are retried for about 60 s, as for the
+  release. Needs a lockable-resources version with that change.
+
 ## [1.0.0] - 2026-12-01
 
 The first release.

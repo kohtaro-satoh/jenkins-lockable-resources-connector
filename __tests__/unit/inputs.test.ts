@@ -5,7 +5,8 @@ import {
   defaultReason,
   readConnection,
   readLockInputs,
-  readReleaseInputs
+  readReleaseInputs,
+  readUpdateInputs
 } from '../../src/inputs.js'
 
 const CONNECTION = {
@@ -267,4 +268,117 @@ describe('readReleaseInputs', () => {
     expect(inputs.lockId).toBe('lock-7')
     expect(inputs.connection.username).toBe('robot')
   })
+})
+
+describe('readUpdateInputs', () => {
+  const update = (inputs: Record<string, string>) =>
+    readUpdateInputs(
+      getter({ ...CONNECTION, 'lock-id': 'lock-7', ...inputs }),
+      {}
+    )
+
+  it('requires lock-id', () => {
+    expect(() =>
+      readUpdateInputs(getter({ ...CONNECTION, resource: 'printer' }), {})
+    ).toThrow(/Input 'lock-id' is empty/)
+  })
+
+  it('reads lock-id and the connection', () => {
+    const inputs = update({ resource: 'printer' })
+    expect(inputs.lockId).toBe('lock-7')
+    expect(inputs.connection.username).toBe('robot')
+  })
+
+  it('sends only the resource when nothing else is given', () => {
+    expect(update({ resource: 'printer' }).fields).toEqual({
+      resource: 'printer'
+    })
+  })
+
+  it('leaves a missing resource to the server', () => {
+    expect(update({ 'disabled-cause': 'broken' }).fields).toEqual({
+      disabledCause: 'broken'
+    })
+  })
+
+  it("maps every option to the step's name, trimmed", () => {
+    expect(
+      update({
+        resource: ' printer ',
+        'disabled-cause': ' flashing failed ',
+        'set-note': ' see run 42 ',
+        'set-labels': ' a b ',
+        'add-labels': ' c ',
+        'remove-labels': ' d ',
+        'create-resource': 'true',
+        'delete-resource': 'TRUE'
+      }).fields
+    ).toEqual({
+      resource: 'printer',
+      disabledCause: 'flashing failed',
+      setNote: 'see run 42',
+      setLabels: 'a b',
+      addLabels: 'c',
+      removeLabels: 'd',
+      createResource: true,
+      deleteResource: true
+    })
+  })
+
+  it('treats empty and blank text as not given', () => {
+    expect(
+      update({
+        resource: 'printer',
+        'disabled-cause': '  ',
+        'set-note': '',
+        'set-labels': ' ',
+        'add-labels': '',
+        'remove-labels': '\t'
+      }).fields
+    ).toEqual({ resource: 'printer' })
+  })
+
+  it.each(['', 'false', 'False'])(
+    'leaves out create-resource, delete-resource and enable for %j',
+    (value) => {
+      const fields = update({
+        resource: 'printer',
+        enable: value,
+        'create-resource': value,
+        'delete-resource': value
+      }).fields
+      expect(fields).toEqual({ resource: 'printer' })
+      expect('disabledCause' in fields).toBe(false)
+    }
+  )
+
+  it('sends disabledCause: null for enable: true', () => {
+    const fields = update({ resource: 'printer', enable: 'true' }).fields
+    expect(fields).toEqual({ resource: 'printer', disabledCause: null })
+    expect(JSON.stringify(fields)).toBe(
+      '{"resource":"printer","disabledCause":null}'
+    )
+  })
+
+  it('accepts enable with a blank disabled-cause', () => {
+    expect(
+      update({ resource: 'printer', enable: 'true', 'disabled-cause': ' ' })
+        .fields
+    ).toEqual({ resource: 'printer', disabledCause: null })
+  })
+
+  it('refuses enable together with disabled-cause', () => {
+    expect(() =>
+      update({ resource: 'printer', enable: 'true', 'disabled-cause': 'x' })
+    ).toThrow(/'enable' and 'disabled-cause' can not be given together/)
+  })
+
+  it.each(['enable', 'create-resource', 'delete-resource'])(
+    'refuses a %s that is not a boolean',
+    (name) => {
+      expect(() => update({ resource: 'printer', [name]: 'yes' })).toThrow(
+        new RegExp(`Input '${name}' must be true or false: 'yes'`)
+      )
+    }
+  )
 })

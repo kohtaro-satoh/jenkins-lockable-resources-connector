@@ -86,6 +86,7 @@ fails the crumb check with 403).
 | Poll              | `GET /acquire/{lockId}/`         | 200 `{lockId, state, errorCode?, resources?, lockEnvVars?}`; 404 `LOCK_NOT_FOUND`   |
 | Heartbeat         | `POST /lease/{lockId}/heartbeat` | 204; 410 `LOCK_STALE`; 410 `LOCK_NOT_FOUND`                                         |
 | Release, withdraw | `POST /lease/{lockId}/release`   | 204 (idempotent; also withdraws a QUEUED request)                                  |
+| Update            | `POST /lease/{lockId}/update`    | 204; 400 / 403 `MISSING_PERMISSION` / 404 `RESOURCE_NOT_HELD` / 409 / 410 (§5.6)   |
 | List resources    | `GET /resources/`                | not used (§11)                                                                      |
 
 Server timing (clients cannot change it):
@@ -228,6 +229,7 @@ jobs:
 | lock step (main)           | `action.yml` `runs.main`                        | checks the inputs → acquire → poll → on ACQUIRED: sets environment variables and outputs, starts the heartbeat process, ends. Withdraws the request if it fails or is cancelled before the hand-over |
 | heartbeat process          | detached Node process started by the lock step  | a heartbeat every 10 s; writes its log and status under `$RUNNER_TEMP`                                                                                      |
 | release sub-action         | `release/action.yml`                            | optional, to release before the end of the job: sends the release (retrying transient failures), then stops the heartbeat process. If the release never gets through, stops it and warns |
+| update sub-action          | `update/action.yml`                             | optional, to change a resource the lock holds (`updateLock`): sends the update (retrying transient failures). Fails if it does not get through or the server refuses it (§5.6) |
 | post                       | `action.yml` `runs.post` (`post-if: always()`)  | at the end of the job, whatever its outcome. Releases a held lock as the release step does; withdraws a request not yet handed over; writes the job summary |
 
 The release step (and the post step when it releases) sends the release first
@@ -458,6 +460,53 @@ combination of the inputs.
   through, an administrator must release the lease). Warnings are kept for
   outcomes.
 
+### 5.6 Update sub-action
+
+The plugin's remote `updateLock`
+([jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154),
+not yet released): `POST /lease/{lockId}/update` changes a resource that the
+lock holds, with the options of the `updateLock` step, by the same code as a
+local `updateLock`.
+
+| Input                                         | Required | Sent as (the step's option)                                |
+| --------------------------------------------- | -------- | ---------------------------------------------------------- |
+| `lock-id`                                     | yes      | the path                                                   |
+| `resource`                                    | yes      | `resource`                                                 |
+| `disabled-cause`                              |          | `disabledCause`                                            |
+| `enable`                                      |          | `"disabledCause": null`                                    |
+| `set-note`                                    |          | `setNote`                                                  |
+| `set-labels` / `add-labels` / `remove-labels` |          | `setLabels` / `addLabels` / `removeLabels`                 |
+| `create-resource` / `delete-resource`         |          | `createResource` / `deleteResource`, only when `true`      |
+| `server-url` / `username` / `token`           | yes      | as in §5.1, with the same fallbacks                        |
+
+- It sends what was given, as the plugin's client does
+  (`RemoteUpdateLockStepExecution.toJson`): an empty text input is not sent,
+  a boolean only when it is `true`.
+- **No checks of its own.** Which options go together (the step's
+  `validate()`), the permission each option needs (RemoteUse, plus Disable for
+  `disabledCause`, Configure for the labels, `createResource` and
+  `deleteResource`, Reserve for `setNote`) and that the lock holds the resource
+  are the server's to say (400, 403 `MISSING_PERMISSION`, 404
+  `RESOURCE_NOT_HELD`). The action checks the inputs' types only, and that
+  `enable` and `disabled-cause` are not both given, which one request can not
+  carry. A missing `resource` is sent as such, and the server answers 400
+  `MISSING_RESOURCE`.
+- **`enable`.** An input that is not given reads as an empty string, so an
+  empty `disabled-cause` can not mean "enable" as `disabledCause: ''` does in
+  a pipeline: it means "not given". `enable: true` sends
+  `"disabledCause": null`. In practice it only undoes a disable within the
+  same lock: a disabled resource is not given to any lock request, so no later
+  job can hold it to enable it.
+- **A failure fails the step,** as the remote and the local `updateLock` do.
+  Unlike the plugin's client, transient failures are retried first, as for the
+  release (§5.4): every 3 s, up to 20 times. The update comes out the same
+  however often it is applied.
+- 410 (the lock is released, or was never acquired) and a 404 without an
+  `errorCode` (a server whose plugin does not have the call; the server's own
+  404s carry one) get the explanations the plugin's client gives.
+- It neither reads nor writes the state file, and leaves the heartbeat process
+  alone. The server takes an update for an ACQUIRED and for a STALE lease.
+
 ## 6. Failure handling
 
 The principle is to behave like the plugin's client
@@ -483,6 +532,8 @@ the differences are deliberate.
 | no release step, the job succeeds                 | releases at the end of the block    | same                                                                                                                                                 |
 | the lease went STALE while held                   | releases (no check)                 | same: the release step or post releases it                                                                                                           |
 | release fails                                     | warns (one attempt)                 | the release step (or post) retries (heartbeats continue); if it never gets through, it stops the heartbeats and warns → STALE; post tries once more |
+| update answers 4xx                                | fails                               | fails, showing the errorCode and message (§5.6)                                                                                                      |
+| update: no answer, 5xx                            | fails (one attempt)                 | retries as the release does; fails if it never gets through (§5.6)                                                                                  |
 | the runner disappears                             | —                                   | nothing can be done: a QUEUED request stays until its allocation deadline; a held lease goes STALE after about 60 s                                 |
 
 **Against a disappearing runner**, set `timeout-for-allocate-resource`: a
@@ -538,11 +589,13 @@ waits for an administrator.
 .
 ├── action.yml                 # lock step (main + post)
 ├── release/action.yml         # release step (optional); runs.main is ../dist/release.js
+├── update/action.yml          # update step (optional); runs.main is ../dist/update.js
 ├── src/
-│   ├── entry/                 # bundle entry points (main / post / release / heartbeat)
+│   ├── entry/                 # bundle entry points (main / post / release / update / heartbeat)
 │   ├── main.ts                # lock step: acquire → hand over; withdraw on failure
 │   ├── post.ts                # post step: release what is still held; withdraw
 │   ├── release.ts             # release sub-action, and the release the post step uses
+│   ├── update.ts              # update sub-action (the remote updateLock)
 │   ├── heartbeat.ts           # the heartbeat loop
 │   ├── daemon.ts              # starting and stopping the heartbeat process
 │   ├── client.ts              # REST client (like the plugin's RemoteApiClient)
@@ -601,6 +654,7 @@ Found while reading the plugin's code; not yet reported upstream.
 | 2026-11-26 | Property values are not masked (§5.3)                                                                          |
 | 2026-11-28 | The post step releases a held lock at the end of a job that succeeded (`job.status` through an input default); after a failure it leaves the lease STALE and only warns. The release step is optional (§4.1). Replaced on 2026-12-01 |
 | 2026-12-01 | Behave like the plugin's client: the post step releases a held lock whatever the job's outcome; the release is sent without checking for STALE (the holder's release ends a STALE lease normally); a release that does not get through only warns (§4.1) |
+| 2026-12-11 | The update sub-action (§5.6), for the plugin's remote `updateLock`: no checks of its own, the server decides; enabling is `enable: true`; a failure fails the step; transient failures are retried as for the release |
 | open       | Where to publish: the GitHub Marketplace from this repository, or a proposal to jenkinsci                      |
 
 ## 13. References

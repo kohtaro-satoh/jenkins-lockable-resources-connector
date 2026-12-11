@@ -1,5 +1,5 @@
 /**
- * main -> heartbeat daemon -> release -> post as real processes, against the
+ * main -> heartbeat daemon -> update / release -> post as real processes, against the
  * fake server (docs/testing.md §2). Runs the bundles in dist/, so `npm run package`
  * first. The client's intervals are scaled by 0.1 (poll 300 ms, heartbeat 1 s).
  */
@@ -302,5 +302,81 @@ describe('a STALE lease (docs/design.md §4.1)', () => {
       state: 'FAILED',
       errorCode: 'RELEASED'
     })
+  })
+})
+
+describe('update (docs/design.md §5.6)', () => {
+  const updateInputs = (inputs: Record<string, string>) => ({
+    ...connection(),
+    'lock-id': 'lock-1',
+    ...inputs
+  })
+
+  it('changes a resource the lock holds, until the lock is released', async () => {
+    const main = await runner.run('main', lockInputs())
+    expect(main.code).toBe(0)
+    const [pid] = runner.daemonPids()
+
+    const update = await runner.run(
+      'update',
+      updateInputs({ resource: 'printer', 'disabled-cause': 'broken' }),
+      { action: 'update' }
+    )
+    expect(update.code).toBe(0)
+    expect(update.output).toContain('Resource printer disabled: broken')
+    expect(server.updates).toEqual([
+      {
+        lockId: 'lock-1',
+        body: { resource: 'printer', disabledCause: 'broken' }
+      }
+    ])
+
+    // A resource the lock does not hold: the server refuses, the step fails.
+    const other = await runner.run(
+      'update',
+      updateInputs({ resource: 'scanner', 'set-note': 'x' }),
+      { action: 'update' }
+    )
+    expect(other.code).toBe(1)
+    expect(other.output).toMatch(
+      /::error::Could not update resource scanner of lock lock-1: .*RESOURCE_NOT_HELD/
+    )
+
+    // The update leaves the lock and its heartbeats alone.
+    expect(isAlive(pid!)).toBe(true)
+    expect(server.releases()).toBe(0)
+
+    const post = await runner.run('post', postInputs(), { state: main.state })
+    expect(post.code).toBe(0)
+    expect(server.releases('lock-1')).toBe(1)
+
+    const late = await runner.run(
+      'update',
+      updateInputs({ resource: 'printer', enable: 'true' }),
+      { action: 'update' }
+    )
+    expect(late.code).toBe(1)
+    expect(late.output).toMatch(
+      /::error::Could not update resource printer of lock lock-1: .*HTTP 410.*no longer active/
+    )
+    expect(server.updates).toHaveLength(1)
+  })
+
+  it('a server without the call: the step fails and says to update the plugin', async () => {
+    server.options.updateSupported = false
+    const main = await runner.run('main', lockInputs())
+    expect(main.code).toBe(0)
+
+    const update = await runner.run(
+      'update',
+      updateInputs({ resource: 'printer', 'disabled-cause': 'broken' }),
+      { action: 'update' }
+    )
+    expect(update.code).toBe(1)
+    expect(update.output).toMatch(
+      /::error::Could not update resource printer of lock lock-1: The server does not support updates .*HTTP 404\): update the Lockable Resources plugin on the server/
+    )
+    // Only once: a 404 is not transient.
+    expect(server.count('POST', /\/update$/)).toBe(1)
   })
 })

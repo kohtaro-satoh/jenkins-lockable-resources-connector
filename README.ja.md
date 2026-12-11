@@ -13,7 +13,7 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 ## 必要なもの
 
 - Jenkins コントローラー (リソースを管理し、本 Action の占有要求・解放要求 (REST) を受け付けて処理をするサーバー)
-  - Jenkins で動作している lockable-resources は **1560.va_b_cd589f23eb_** 以上 (`group` 入力パラメーターを使うなら 1588 以上)
+  - Jenkins で動作している lockable-resources は **1560.va_b_cd589f23eb_** 以上 (`group` 入力パラメーターを使うなら 1588 以上、変更のステップ (`/update`) を使うなら [#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154) を取り込んだ版以上 (未リリース))
 - Jenkins にネットワークが到達可能なランナー (Jenkins が社内サーバーであるならセルフホステッド ランナー (self-hosted runner) が必要かもしれません)
 
 ### Jenkins 側の準備
@@ -22,7 +22,7 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 ](https://plugins.jenkins.io/lockable-resources/#plugin-content-on-the-server-the-controller-that-owns-the-resource) を参照ください。
 
 1. remote API を有効にし、**expose label** を設定します。GitHub Actions からロックさせたいリソースにそのラベルを付加します。
-2. 専用ユーザーを作り、**Overall/Read** と **Lockable Resources/RemoteUse** 権限だけを与えます。
+2. 専用ユーザーを作り、**Overall/Read** と **Lockable Resources/RemoteUse** 権限だけを与えます。変更のステップ (`/update`) で占有中のリソースを変更するなら、変更に応じた権限も与えます (例えば無効化には **Lockable Resources/Disable**。[占有中のリソースを変更する](#占有中のリソースを変更する-update) を参照)。
 3. そのユーザーの **API トークン** を作り本 Action で認証に使います。パスワードでは動きません (CSRF crumb の検査で拒否されます)。
 
 ## 使い方
@@ -191,6 +191,38 @@ jobs:
 - 複数リソースの解放は、それぞれの占有要求で受け取った `lock-id` を使って個別に解放します。
 - skip-if-locked 占有要求でかつリソースが占有できなかったときの lock ID にはリソースが紐づいていないので、解放のステップはその lock ID を受け取っても何もしません (エラーにならず成功します)。
 
+### 占有中のリソースを変更する (`/update`)
+
+変更のステップ (`/update`) は、占有中のリソースを Jenkins Pipeline の `updateLock` と同じオプションで変更します。
+よくある使い方は、壊れていると分かったリソースを解放前に無効化して、誰も確かめていないリソースを次のジョブや Jenkins Pipeline が占有しないようにすることです。
+
+```yaml
+- uses: kohtaro-satoh/jenkins-lockable-resources-connector@v1
+  id: lock
+  with:
+    token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
+    label: plc
+    quantity: 1
+    variable: PLC
+- run: ./test-on-device.sh "$PLC0"
+
+# テストが失敗したら、そのリソースを無効化する (post ステップの解放より先に動きます)
+- if: failure()
+  uses: kohtaro-satoh/jenkins-lockable-resources-connector/update@v1
+  with:
+    token: ${{ secrets.LOCKABLE_RESOURCES_TOKEN }}
+    lock-id: ${{ steps.lock.outputs.lock-id }}
+    resource: ${{ env.PLC0 }}
+    disabled-cause: Tests failed in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+```
+
+- 変更できるのは、その lock ID で占有中のリソースだけです。占有していないリソースを指定すると失敗します。リソースを新しく作ることもありません。
+- 変更のステップは、解放のステップより前に置きます。解放の後の変更要求は失敗します。`if: failure()` のステップは post ステップより先に動くので、上の例ではジョブの終わりの解放より前に無効化されます。
+- 無効化したリソースは解放後も無効のままで、どの占有要求にも渡されません (無効化した時点でキューで待っていた要求にも渡されません)。Jenkins の _Lockable Resources_ ページの Enable ボタンで有効に戻すまで、この状態が続きます。Jenkins のページには、原因が `[remote: <client-id>] <disabled-cause>` と表示されます。
+- Jenkins サーバーは、RemoteUse に加えて、変更の内容に応じた権限を確かめます。無効化・有効化 (`disabled-cause`・`enable`) は **Disable**、ラベル (`set-labels`・`add-labels`・`remove-labels`) と `create-resource`・`delete-resource` は **Configure**、`set-note` は **Reserve** です。権限が足りなければ何も変更せずに失敗します。
+- 変更要求にエラー応答が返ったら、ステップは失敗します (Jenkins Pipeline の `updateLock` と同じ)。応答が無いか一時的なエラー応答なら、解放要求と同じく約 60 秒まで再送します。
+- 本 Action は、オプションの組み合わせや権限を確かめずに Jenkins サーバーへ送ります。判断は Jenkins サーバーが行い、Jenkins Pipeline の `updateLock` と同じメッセージを返してきます。
+
 ## 入力パラメーター
 
 本 Action の入力パラメーターの既定値と選択肢は lockable-resources 1611.vd91dca_329d61 時点のものです。
@@ -223,6 +255,24 @@ jobs:
 ※ Jenkins Pipeline の `lock()` の引数のうち、上記以外のもの (`serverId`、`shareId`、1611 で増えた `candidates`・`onReleaseDelay`・`onCancelDelay`) には非対応です。
 
 解放のステップ (`/release`) の入力パラメーターは `lock-id` と、同じ `server-url`・`username`・`token` です。
+
+変更のステップ (`/update`) の入力パラメーターは次のとおりです。括弧内は Jenkins Pipeline の `updateLock` の引数です。
+
+| 入力パラメーター                  | 既定値  | 説明                                                                                             |
+| --------------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `lock-id`                         | (必須)  | 占有要求のステップの出力パラメーター `lock-id`                                                   |
+| `resource`                        | (必須)  | 変更するリソースの名前 (`resource`)。その lock ID で占有中のリソースです                         |
+| `disabled-cause`                  |         | この原因でリソースを無効化します (`disabledCause`)。空は「変更しない」です                       |
+| `enable`                          | `false` | `true`: リソースを有効化します (`disabledCause: null`)。`disabled-cause` とは併用できません      |
+| `set-note`                        |         | 注記を置き換えます (`setNote`)                                                                   |
+| `set-labels`                      |         | ラベルを置き換えます (`setLabels`、空白区切り)。`add-labels`・`remove-labels` とは併用できません |
+| `add-labels`                      |         | ラベルを追加します (`addLabels`、空白区切り)                                                     |
+| `remove-labels`                   |         | ラベルを取り除きます (`removeLabels`、空白区切り)                                                |
+| `create-resource`                 | `false` | `createResource`。占有中のリソースはすでに存在するので、何も変わりません                         |
+| `delete-resource`                 | `false` | `deleteResource`。占有中のリソースは削除できないので、Jenkins サーバーが拒否します               |
+| `server-url`・`username`・`token` |         | 占有要求のステップと同じ                                                                         |
+
+※ `updateLock` との違いが 1 つあります。`updateLock` では `disabledCause: ''` も有効化ですが、本 Action の `disabled-cause` の空は「変更しない」です。GitHub Actions では、入力パラメーターを省略したときも空になるためです。有効化には `enable: true` を使います。`updateLock` の `serverId` に当たるものはありません (接続先は `server-url` です)。
 
 本 Action での入力パラメーターチェック対象は、型と書式だけです。組み合わせが妥当か (`resource` と `label` の併用、`priority` と `inverse-precedence` の併用、もしくは無効な入力パラメーター指定など) は Jenkins サーバー側で判断し、Jenkins Pipeline の `lock()` と同じメッセージを含むレスポンスを返してきます。
 
@@ -271,6 +321,10 @@ extra: |
 | 警告 "answered LOCK_STALE to a heartbeat"     | heartbeat が 60 秒以上サーバーに届かなかった (一時的なネットワーク不調など)。その後の解放要求が届けばリソースは正常に解放される                                   |
 | 警告 "Could not release lock ..."             | 解放要求に応答が無かった、またはエラー応答が返った。解放されていなければリソースは「**状態不明** (`STALE`)」のまま残り、管理者が確かめて解放する必要がある (上記) |
 | `token` が空                                  | fork からのプルリクエストには secrets が渡されない                                                                                                                |
+| `/update` で HTTP 403 `MISSING_PERMISSION`    | ユーザーに、変更に応じた権限 (無効化なら Disable など) が無い。足りない権限はメッセージに出る                                                                     |
+| `/update` で HTTP 404 `RESOURCE_NOT_HELD`     | その lock ID で占有していないリソースを指定した                                                                                                                   |
+| `/update` で HTTP 410                         | 解放の後に変更要求を送った (変更のステップは解放のステップより前に置く)                                                                                           |
+| "The server does not support updates"         | Jenkins サーバーの lockable-resources が古い (変更要求を知らない)                                                                                                 |
 
 ## セキュリティ
 
@@ -295,6 +349,7 @@ post ステップは、キューに積まれたままでまだ占有できてい
 | 占有要求         | `POST /acquire/` (占有できるまで `GET /acquire/{lock-id}/` で状態を問い合わせる) |
 | heartbeat        | `POST /lease/{lock-id}/heartbeat`                                                |
 | 解放要求         | `POST /lease/{lock-id}/release` (キューで待っている占有要求の取り下げも同じ)     |
+| 変更要求         | `POST /lease/{lock-id}/update`                                                   |
 
 - [docs/design.ja.md](docs/design.ja.md): 設計とその理由
 - [docs/testing.ja.md](docs/testing.ja.md): 単体・結合・ランナー挙動・E2E のテストと結果
@@ -307,7 +362,7 @@ npm ci
 npm run lint && npm run typecheck
 npm test                 # 単体テスト
 npm run package          # dist/ をバンドル (コミットする)
-npm run test:integration # 偽サーバーを相手に main -> デーモン -> release -> post
+npm run test:integration # 偽サーバーを相手に main -> デーモン -> update / release -> post
 ```
 
 E2E テストには専用の Jenkins が要ります。[e2e/server/README.ja.md](e2e/server/README.ja.md) を参照ください。

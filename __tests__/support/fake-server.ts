@@ -47,6 +47,8 @@ export interface FakeServerOptions {
   heartbeatStatus?: (record: FakeRecord) => number | undefined
   /** Release requests answered 500 before one succeeds. */
   releaseFailures: number
+  /** false plays a plugin without POST /lease/{lockId}/update: a bare 404. */
+  updateSupported: boolean
 }
 
 export interface LoggedRequest {
@@ -61,6 +63,9 @@ export class FakeServer {
   readonly records = new Map<string, FakeRecord>()
   readonly requests: LoggedRequest[] = []
   readonly acquireBodies: Array<Record<string, unknown>> = []
+  /** The bodies of the updates that were applied, with their lockId. */
+  readonly updates: Array<{ lockId: string; body: Record<string, unknown> }> =
+    []
   options: FakeServerOptions
   private server!: http.Server
   private counter = 0
@@ -76,6 +81,7 @@ export class FakeServer {
       pollFailures: 0,
       pollFailureStatus: 500,
       releaseFailures: 0,
+      updateSupported: true,
       ...options
     }
   }
@@ -282,6 +288,32 @@ export class FakeServer {
           record.errorCode = 'RELEASED'
         }
       }
+      send(204)
+      return
+    }
+
+    m = /^\/lease\/([^/]+)\/update$/.exec(path)
+    if (method === 'POST' && m) {
+      if (!this.options.updateSupported) {
+        send(404)
+        return
+      }
+      const lockId = decodeURIComponent(m[1] ?? '')
+      const record = this.records.get(lockId)
+      if (!record || !['ACQUIRED', 'STALE'].includes(record.state)) {
+        error(410, 'LOCK_NOT_FOUND', `Lock not found or not active: ${lockId}`)
+        return
+      }
+      const parsed = JSON.parse(body) as Record<string, unknown>
+      if (!(record.outcome.resources ?? []).includes(String(parsed.resource))) {
+        error(
+          404,
+          'RESOURCE_NOT_HELD',
+          `Lock ${lockId} does not hold resource: ${String(parsed.resource)}`
+        )
+        return
+      }
+      this.updates.push({ lockId, body: parsed })
       send(204)
       return
     }

@@ -41,6 +41,28 @@ export interface ReleaseInputs extends ConnectionInputs {
   lockId: string
 }
 
+/**
+ * The body of POST /lease/{lockId}/update: the updateLock step's options,
+ * under the step's names. Only what was given is set, as the plugin's client
+ * sends it (docs/design.md §5.6).
+ */
+export interface UpdateFields {
+  resource?: string
+  /** null enables the resource (the step's disabledCause: null). */
+  disabledCause?: string | null
+  setNote?: string
+  setLabels?: string
+  addLabels?: string
+  removeLabels?: string
+  createResource?: true
+  deleteResource?: true
+}
+
+export interface UpdateInputs extends ConnectionInputs {
+  lockId: string
+  fields: UpdateFields
+}
+
 export function readConnection(
   get: GetInput,
   env: NodeJS.ProcessEnv
@@ -155,13 +177,62 @@ export function readReleaseInputs(
   get: GetInput,
   env: NodeJS.ProcessEnv
 ): ReleaseInputs {
+  const lockId = readLockId(get)
+  return { ...readConnection(get, env), lockId }
+}
+
+/**
+ * The update sub-action's inputs. Like the lock inputs, only types are
+ * checked here; whether the options go together, and whether the lock holds
+ * the resource, is the server's to say (docs/design.md §5.6).
+ */
+export function readUpdateInputs(
+  get: GetInput,
+  env: NodeJS.ProcessEnv
+): UpdateInputs {
+  const lockId = readLockId(get)
+  const connection = readConnection(get, env)
+
+  // An input that is not given reads as '', so an empty disabled-cause has to
+  // mean "not given"; enabling, the step's disabledCause: null (or ''), has
+  // its own input.
+  const disabledCause = optionalString(get('disabled-cause'))
+  const enable = parseBoolean('enable', get('enable'), false)
+  if (enable && disabledCause !== undefined) {
+    throw new InputError(
+      "Inputs 'enable' and 'disabled-cause' can not be given together: 'enable: true' sends disabledCause: null."
+    )
+  }
+
+  const fields: UpdateFields = {}
+  const text = (key: keyof UpdateFields, input: string): void => {
+    const value = optionalString(get(input))
+    if (value !== undefined) (fields as Record<string, unknown>)[key] = value
+  }
+  text('resource', 'resource')
+  if (enable) fields.disabledCause = null
+  else if (disabledCause !== undefined) fields.disabledCause = disabledCause
+  text('setNote', 'set-note')
+  text('setLabels', 'set-labels')
+  text('addLabels', 'add-labels')
+  text('removeLabels', 'remove-labels')
+  if (parseBoolean('create-resource', get('create-resource'), false)) {
+    fields.createResource = true
+  }
+  if (parseBoolean('delete-resource', get('delete-resource'), false)) {
+    fields.deleteResource = true
+  }
+  return { ...connection, lockId, fields }
+}
+
+function readLockId(get: GetInput): string {
   const lockId = get('lock-id').trim()
   if (!lockId) {
     throw new InputError(
       "Input 'lock-id' is empty. Pass the lock step's output: `lock-id: ${{ steps.<id>.outputs.lock-id }}`."
     )
   }
-  return { ...readConnection(get, env), lockId }
+  return lockId
 }
 
 /** `<workflow> #<run_number> (<job>) <run URL>` (docs/design.md §5.2). */

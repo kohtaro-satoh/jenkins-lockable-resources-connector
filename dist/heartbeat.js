@@ -137,6 +137,10 @@ class RemoteApiClient {
     async release(lockId, signal) {
         await this.send('POST', `/lease/${encodeURIComponent(lockId)}/release`, undefined, signal);
     }
+    /** POST /lease/{lockId}/update: updateLock for a resource the lock holds. */
+    async update(lockId, fields, signal) {
+        await this.send('POST', `/lease/${encodeURIComponent(lockId)}/update`, fields, signal);
+    }
     async send(method, path, body, signal) {
         const url = this.connection.serverUrl + API_BASE_PATH + path;
         const headers = {
