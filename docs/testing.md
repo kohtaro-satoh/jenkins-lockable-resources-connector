@@ -241,22 +241,44 @@ self-hosted runner on a public repository is a risk, so none is attached).
 
 ### 4.4 Results
 
-| Plugin                        | Run                                                                                                           | Judge   |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61 (latest)  | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
-| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
+| Plugin                          | Run                                                                                                           | Judge     |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------- |
+| 1642.vd7a_eb_a_8c8a_53 (latest) | [51051649566](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51051649566) | 106 / 106 |
+| 1560.va_b_cd589f23eb_           | [51045672385](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51045672385) | 92 / 92   |
 
-(2026-12-01, with the post step releasing whatever the job's outcome, E01–E20,
-retries logged as info.)
-A run takes about 3 minutes. On both versions the audit trail showed no
-resource held twice (80 events on 31 resources), and the priority and
-Jenkins/Actions orders were as expected. The leases of E09, E11, E15, E16, E17
-and E19 were released (`FAILED`/`RELEASED`), E17's and E19's after going
-STALE; only E20's was left STALE, and the administrator step released it.
-E20's step had two warning annotations: the release that did not get through,
-and the heartbeat failures.
+(2026-12-22, with the update step, E01–E24: E21–E23 on 1642, which has the
+update call, E24 on 1560, which does not.)
+On both versions the audit trail showed no resource held twice (86 events on
+34 resources on 1642, 82 on 32 on 1560), and the priority and Jenkins/Actions
+orders were as expected; E17, E19 and E20 went as in the 2026-12-01 runs
+below.
+On 1642, the `if: failure()` update step disabled E21's resource with the
+`[remote: <client-id>]` cause; post released it, it stayed disabled, and a
+skip-if-locked request did not get it (E21). Disabling and then
+`enable: true` during a label lock left the lease ACQUIRED (E22). The three
+refused updates (403 naming Reserve, 404 `RESOURCE_NOT_HELD`, 410) each failed
+the step and changed nothing (E23). The audit trail shows E21's and E22's
+resources each held once.
+On 1560, the update step failed with "The server does not support updates",
+and the lease stayed ACQUIRED until the release step (E24).
 
 Earlier runs of the same workflow:
+
+- 2026-12-22, the first runs with E21–E24 on 1642: 102 / 109
+  ([51006170177](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51006170177)), the judge expecting `failure` from refused update
+  steps that have `continue-on-error` (fixed); then two runs where GitHub gave
+  the macOS jobs no runner ([51016475763](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51016475763), where the judge also stopped
+  at the first job without a log, fixed; and [51048262932](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51048262932), 95 / 105,
+  every failed check a macOS one). The update checks passed in all of them.
+
+- 2026-12-01, with the post step releasing whatever the job's outcome,
+  E01–E20: 89 / 89 on 1611 ([46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522)) and 1560
+  ([46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426)). The audit trail showed no resource held twice (80
+  events on 31 resources). The leases of E09, E11, E15, E16, E17 and E19 were
+  released (`FAILED`/`RELEASED`), E17's and E19's after going STALE; only
+  E20's was left STALE, and the administrator step released it. E20's step
+  had two warning annotations: the release that did not get through, and the
+  heartbeat failures. A run took about 3 minutes.
 
 - 2026-12-01, before retries were logged as info: 88 / 88 on 1611
   ([46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)) and 1560 ([46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)).
@@ -279,6 +301,13 @@ Learned on the way:
 - Through the API, a step that failed on purpose concludes `failure`, a step
   cut off by `timeout-minutes` included. A job with job-level
   `continue-on-error` also concludes `failure`, while the run stays green.
+- A step with step-level `continue-on-error: true` concludes `success` through
+  the API even when it failed; only its outcome is `failure`. The judge looks
+  at the step that checks it instead.
+- GitHub's hosted macOS (arm64) runners are sometimes out of capacity: the job
+  waits 15 minutes, is cancelled with "The job was not acquired by Runner of
+  type hosted even after multiple attempts", and has no log. The judge records
+  that and goes on with the other jobs; run the workflow again later.
 
 ### 4.5 Running them
 

@@ -197,18 +197,32 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 ### 4.4 結果
 
-| プラグイン                    | run                                                                                                           | 判定    |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61（最新）   | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
-| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
+| プラグイン                      | run                                                                                                           | 判定      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------- |
+| 1642.vd7a_eb_a_8c8a_53（最新）  | [51051649566](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51051649566) | 106 / 106 |
+| 1560.va_b_cd589f23eb_           | [51045672385](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51045672385) | 92 / 92   |
 
-（2026-12-01。post ステップがジョブの成否にかかわらず解放し、再送を info で出す版で、E01〜E20）1 run は約 3 分。どちらの版でも、
-監査ログに二重に保持されたリソースは無く（31 リソース、80 イベント）、priority の順と Jenkins / Actions の順も期待どおりだった。
-E09、E11、E15、E16、E17、E19 の lease は解放されていた（`FAILED`/`RELEASED`。E17 と E19 は STALE になってから）。
-STALE のまま残ったのは E20 だけで、管理者役のステップが解放した。
-E20 のステップの警告の注釈は 2 件（release が届かなかったこと、heartbeat の失敗）だった。
+（2026-12-22。update ステップを加えた版で、E01〜E24。E21〜E23 は update の呼び出しがある 1642 で、E24 は無い 1560 で走る）
+どちらの版でも、監査ログに二重に保持されたリソースは無く（1642 は 34 リソース、86 イベント。1560 は 32 リソース、82 イベント）、
+priority の順と Jenkins / Actions の順も期待どおりだった。E17、E19、E20 は下の 2026-12-01 の結果と同じだった。
+1642 では、`if: failure()` の update ステップが E21 のリソースを `[remote: <client-id>]` 付きの原因で無効化し、
+post が解放した後も無効のままで、skip-if-locked の要求に渡らなかった（E21）。ラベルで保持中に無効化し `enable: true` で戻しても、
+lease は ACQUIRED のままだった（E22）。拒否される 3 つの update（Reserve を名指しする 403、404 `RESOURCE_NOT_HELD`、410）は
+どれもステップが失敗し、何も変わらなかった（E23）。監査ログでは、E21 と E22 のリソースはそれぞれ 1 回だけ保持されていた。
+1560 では、update ステップが「The server does not support updates」で失敗し、lease は解放のステップまで ACQUIRED のままだった（E24）。
 
 同じワークフローの以前の結果:
+
+- 2026-12-22、E21〜E24 を加えた最初の 1642 の run: 102 / 109（[51006170177](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51006170177)）。`continue-on-error` を付けた、
+  拒否される update ステップに判定が `failure` を期待していた（直した）。続く 2 回は GitHub が macOS のジョブにランナーを
+  割り当てなかった（[51016475763](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51016475763) は判定がログの無い最初のジョブで止まった。直した。[51048262932](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51048262932) は 95 / 105 で、
+  落ちたのはすべて macOS の項目）。update の項目はどの run でも合格した。
+
+- 2026-12-01、post ステップがジョブの成否にかかわらず解放し、再送を info で出す版（E01〜E20）: 1611（[46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522)）と
+  1560（[46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426)）で 89 / 89。監査ログに二重に保持されたリソースは無かった（31 リソース、80 イベント）。
+  E09、E11、E15、E16、E17、E19 の lease は解放されていた（`FAILED`/`RELEASED`。E17 と E19 は STALE になってから）。
+  STALE のまま残ったのは E20 だけで、管理者役のステップが解放した。E20 のステップの警告の注釈は 2 件
+  （release が届かなかったこと、heartbeat の失敗）だった。1 run は約 3 分。
 
 - 2026-12-01、再送を info にする前: 1611（[46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)）と 1560（[46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)）で 88 / 88。
   判定は通ったが、E20 の警告の注釈 10 件はすべて再送で、「解放できなかった」の警告は入っていなかった。いまは判定ジョブがこれを確かめる。
@@ -225,6 +239,11 @@ E20 のステップの警告の注釈は 2 件（release が届かなかった�
   入れないよう書いた。
 - API で見ると、わざと失敗させたステップの結論は `failure` になる（`timeout-minutes` で打ち切られたステップも同じ）。
   job レベルの `continue-on-error` を付けたジョブも結論は `failure` で、run は緑のままになる。
+- ステップに `continue-on-error: true` を付けると、API で見たステップの結論は失敗しても `success` になる（`failure` になるのは
+  outcome だけ）。判定は、そのステップを確かめる次のステップを見る。
+- GitHub がホストする macOS（arm64）のランナーは、容量不足になることがある。ジョブは 15 分待ってから
+  「The job was not acquired by Runner of type hosted even after multiple attempts」で取り消され、ログも残らない。
+  判定はそれを記録して残りのジョブを調べ続ける。時間をおいて走らせ直す。
 
 ### 4.5 走らせ方
 
