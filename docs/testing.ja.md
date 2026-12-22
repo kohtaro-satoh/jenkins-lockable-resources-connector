@@ -107,7 +107,7 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | ユーザー       | 権限                                        | 用途                                              |
 | -------------- | ------------------------------------------- | ------------------------------------------------- |
-| `e2e-robot`    | Overall/Read、Lockable Resources/RemoteUse  | Action が使う。README が求める権限そのもの        |
+| `e2e-robot`    | Overall/Read、Lockable Resources/RemoteUse。Disable がある版では Disable も | Action が使う。README が求める権限（update ステップ用に Disable。E23 で権限不足を起こすため Reserve は与えない） |
 | `e2e-ops`      | Overall/Read、Job/Read、Job/Build           | 管理ジョブと Jenkins 側のパイプラインを起動する   |
 | `e2e-norights` | Overall/Read                                | 403 のケース（E13）                               |
 | `admin`        | すべて                                      | SSH 越しの保守だけ。CI には渡さない               |
@@ -120,10 +120,12 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | OP              | 内容                                                                                         |
 | --------------- | -------------------------------------------------------------------------------------------- |
-| `version`       | 動いている lockable-resources の版。ワークフローの入力と照合する                             |
-| `reset`         | リモートの lease と待ちをすべて解放し、Jenkins 側のパイプラインを止め、受付を再開する       |
+| `version`       | 動いている lockable-resources の版。ワークフローの入力と照合する。update の呼び出しの有無（`update=`） |
+| `reset`         | リモートの lease と待ちをすべて解放し、Jenkins 側のパイプラインを止め、無効化された `e2e-` リソースを有効に戻し、受付を再開する |
 | `queue`         | あるリソースを待っている要求の数                                                             |
 | `accept`        | `acceptNewAcquires` を切り替える                                                             |
+| `info`          | update のケース用に、リソースの状態（占有中か、無効化とその原因、注記、ラベル）を出す         |
+| `enable`        | リソースを有効に戻す（Enable ボタンと同じ）                                                  |
 | `release-stale` | STALE の lease を管理者として解放する                                                        |
 | `records`       | リモートの記録の一覧（調査用）                                                               |
 | `audit`         | ある時刻以降の監査ログ（`LRA|…` の行）                                                       |
@@ -138,7 +140,8 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 ### 4.2 ワークフロー
 
-- プラグインの版を入力に、手動で起動する。サーバで別の版が動いていれば `preflight` が止める。
+- プラグインの版を入力に、手動で起動する。サーバで別の版が動いていれば `preflight` が止める。`preflight` はサーバに
+  `POST /lease/{lockId}/update` があるかも確かめる。あれば E21〜E23 を、無ければ E24 を走らせる。
 - Jenkins は共有なので、run は 1 本ずつ（`concurrency`）。
 - サーバの URL と token はリポジトリの Variables と Secrets（`E2E_SERVER_URL`、`E2E_ROBOT_TOKEN`、`E2E_OPS_TOKEN`、
   `E2E_NORIGHTS_TOKEN`）。
@@ -146,7 +149,8 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
   1. `preflight`: 版の照合、`OP=reset`、開始時刻の記録
   2. 下表で「並列」のケース
   3. E12 を単独で。新規要求の受付停止はサーバ全体に効くため
-  4. `verify-failures`: 失敗系のケースが残したもの（解放済みの lease と、E20 の STALE の lease）を確かめ、`OP=release-stale`
+  4. `verify-failures`: 失敗系のケースが残したもの（解放済みの lease と、E20 の STALE の lease）を確かめ、`OP=release-stale`。
+     E21 のリソースは解放されたが無効のままで、どの占有要求にも渡らないことを確かめてから `OP=enable`
   5. `judge`
   6. `cleanup`（常に）: `OP=reset`
 - **想定どおりの失敗**: いくつかのケースはわざと失敗する。保持中にステップが失敗しても、post ステップは解放しなければならない。
@@ -182,6 +186,10 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 | E18  | ランナーからサーバへの通信を止める（iptables）: 保持中に 30 秒、release 中に 15 秒          | heartbeat の失敗は記録されるが lease は生き残る。release は再送して成功する                                                | ubuntu                     | 並列   |
 | E19  | E17 と同じだが release ステップが無い                                                        | ジョブの終わりに post ステップが STALE の lease を終わらせる                                                               | ubuntu                     | 並列   |
 | E20  | ジョブの終わりまでランナーからサーバへの通信を止める（iptables）。release ステップなし        | post ステップが再送し、警告だけ出す。ジョブは成功する。lease は STALE のまま管理者を待つ                                   | ubuntu                     | 並列   |
+| E21  | 保持中にステップが失敗し、`if: failure()` の update ステップがリソースを無効化する（名前は `variable` から） | `[remote: <client-id>] <原因>` で無効化され、保持は続く。post が解放し、解放後も無効のまま。skip-if-locked の要求に渡らない | ubuntu | 並列 |
+| E22  | ラベルで保持中に update（名前は出力 `resources` から）: 無効化し、`enable: true` で戻す        | サーバで無効化・有効化される。lease は ACQUIRED のまま。監査ログで保持は 1 回                                              | ubuntu                     | 並列   |
+| E23  | update が拒否される: Reserve なしの `set-note`、保持していないリソース、解放の後              | 403 `MISSING_PERMISSION`（Reserve を名指し）、404 `RESOURCE_NOT_HELD`、410。どのステップも失敗し、何も変わらない          | ubuntu                     | 並列   |
+| E24  | update の呼び出しを持たないサーバ（1560）への update                                          | ステップはすぐ失敗し、プラグインの更新を促す。lease は ACQUIRED のまま                                                     | ubuntu                     | 並列   |
 
 対象外: priority 以外の並び順（サーバの責任で、プラグインのテストが持つ）、Jenkins の再起動をまたぐ挙動
 （リモートの記録はメモリにあり、プラグインの設計として消える）、self-hosted runner（公開リポジトリに self-hosted runner を

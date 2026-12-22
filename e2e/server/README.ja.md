@@ -37,7 +37,8 @@ ssh ops@<host> bash lrrc-e2e/04-jenkins.sh <domain> latest   # Caddy + Jenkins
 ## テストを走らせる
 
 ```sh
-ssh ops@<host> lrrc-e2e/switch.sh 1560      # または latest。新しい latest にするには REBUILD=1
+ssh ops@<host> lrrc-e2e/switch.sh 1560      # または latest。新しい latest にするには REBUILD=1。
+                                            # jenkins/ の下を変えたら両方とも REBUILD=1
 gh workflow run e2e.yml -f plugin=1560
 ```
 

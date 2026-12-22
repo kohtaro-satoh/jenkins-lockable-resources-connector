@@ -136,7 +136,7 @@ real Jenkins over https through a reverse proxy with a context path.
 
 | User           | Permissions                                 | Used for                                              |
 | -------------- | ------------------------------------------- | ----------------------------------------------------- |
-| `e2e-robot`    | Overall/Read, Lockable Resources/RemoteUse  | the action: exactly what the README asks for          |
+| `e2e-robot`    | Overall/Read, Lockable Resources/RemoteUse; Disable where the plugin has it | the action: what the README asks for (Disable for the update step, not Reserve, so E23 meets a missing permission) |
 | `e2e-ops`      | Overall/Read, Job/Read, Job/Build           | starting the admin job and the Jenkins-side pipeline  |
 | `e2e-norights` | Overall/Read                                | the 403 case (E13)                                    |
 | `admin`        | everything                                  | maintenance over SSH only; never given to CI          |
@@ -151,10 +151,12 @@ Job/Configure). Arguments are checked (`e2e-` resource names only, and so on).
 
 | OP              | Does                                                                                              |
 | --------------- | ------------------------------------------------------------------------------------------------- |
-| `version`       | the running lockable-resources version, compared with the workflow input                          |
-| `reset`         | releases every remote lease and waiting request, stops the holder pipelines, accepts requests again |
+| `version`       | the running lockable-resources version, compared with the workflow input, and whether it has the update call (`update=`) |
+| `reset`         | releases every remote lease and waiting request, stops the holder pipelines, enables disabled `e2e-` resources, accepts requests again |
 | `queue`         | how many requests wait for a resource                                                             |
 | `accept`        | sets `acceptNewAcquires`                                                                          |
+| `info`          | a resource's state for the update cases: locked, disabled and the cause, note, labels             |
+| `enable`        | enables a resource, as the Enable button does                                                     |
 | `release-stale` | releases STALE leases as an administrator would                                                   |
 | `records`       | lists the remote records (debugging)                                                              |
 | `audit`         | audit trail lines (`LRA|…`) since a time                                                          |
@@ -173,7 +175,9 @@ Jenkins would be open to anyone.
 ### 4.2 Workflow
 
 - Started by hand with the plugin version as input; `preflight` stops the run
-  if the server runs another version.
+  if the server runs another version. It also asks whether the server has
+  `POST /lease/{lockId}/update`: E21–E23 run where it does, E24 where it does
+  not.
 - One run at a time (`concurrency`), since the Jenkins is shared.
 - The server URL and tokens are repository variables and secrets
   (`E2E_SERVER_URL`, `E2E_ROBOT_TOKEN`, `E2E_OPS_TOKEN`, `E2E_NORIGHTS_TOKEN`).
@@ -182,7 +186,8 @@ Jenkins would be open to anyone.
   2. the cases below marked "parallel"
   3. E12 alone: pausing new requests affects the whole server
   4. `verify-failures`: what the failure cases left (released leases, and
-     E20's STALE one), then `OP=release-stale`
+     E20's STALE one), then `OP=release-stale`; E21's resource, free but
+     disabled, is given to no lock request, then `OP=enable`
   5. `judge`
   6. `cleanup` (always): `OP=reset`
 - **Expected failures.** Several cases fail on purpose: a step fails while
@@ -224,6 +229,10 @@ Jenkins would be open to anyone.
 | E18  | the runner loses the server (iptables): 30 s while holding, 15 s during the release                          | heartbeat failures are recorded but the lease survives; the release retries and succeeds                                      | ubuntu                     | parallel |
 | E19  | like E17, but no release step                                                                                | the post step ends the STALE lease at the end of the job                                                                      | ubuntu                     | parallel |
 | E20  | the runner loses the server (iptables) until the end of the job, no release step                             | the post step retries, then only warns; the job succeeds; the lease is left STALE for an administrator                        | ubuntu                     | parallel |
+| E21  | a step fails while holding; an `if: failure()` update step disables the resource (name from `variable`)     | disabled with `[remote: <client-id>] <cause>`, still held; post releases it; free but disabled, a skip-if-locked request does not get it | ubuntu | parallel |
+| E22  | update while holding a label lock (name from the `resources` output): disable, then `enable: true`         | disabled and enabled on the server; the lease stays ACQUIRED; held once in the audit trail                                   | ubuntu                     | parallel |
+| E23  | update refused: `set-note` without Reserve, a resource the lock does not hold, after the release            | 403 `MISSING_PERMISSION` naming Reserve, 404 `RESOURCE_NOT_HELD`, 410; each step fails and nothing changes                    | ubuntu                     | parallel |
+| E24  | update against a server without the call (1560)                                                              | the step fails at once and says to update the plugin; the lease stays ACQUIRED                                               | ubuntu                     | parallel |
 
 Not covered: orderings other than priority (the server's job, covered by the
 plugin's tests); behaviour across a Jenkins restart (remote records live in

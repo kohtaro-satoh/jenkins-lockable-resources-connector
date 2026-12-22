@@ -8,13 +8,15 @@
 //
 // Environment: GH_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID,
 // GITHUB_RUN_ATTEMPT, GITHUB_STEP_SUMMARY, E2E_SINCE, E06P_HIGH, E06P_LOW,
-// E2E_VERSION, plus what e2e.mjs needs for the audit trail.
+// E2E_VERSION, E2E_UPDATE, plus what e2e.mjs needs for the audit trail.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const OSES = ['ubuntu', 'windows', 'macos']
+// The server has POST /lease/{lockId}/update: E21-E23 run, E24 does not.
+const UPDATE = process.env.E2E_UPDATE === 'true'
 const PROPERTY_VALUE = /203\.0\.113\.\d+/g
 const RELEASING_AT_END =
   /Releasing lock \S+ \(e2e-fail-\d\) at the end of the job/
@@ -244,6 +246,98 @@ const EXPECTED = [
       }
     ]
   },
+  ...(UPDATE
+    ? [
+        {
+          job: 'E21',
+          conclusion: 'failure',
+          steps: {
+            'E21 fail on purpose': 'failure',
+            'E21 disable (if failure)': 'success',
+            'E21 check disabled and still held': 'success',
+            'Post E21 lock': 'success'
+          },
+          logs: [
+            {
+              what: 'E21: disabled by an if: failure() step',
+              from: 'E21-update',
+              to: 'E21-update-end',
+              includes: [
+                /Resource e2e-update-2 disabled: E2E run \d+ found it broken/
+              ]
+            },
+            {
+              what: 'E21: post releases the disabled resource',
+              from: 'E21-post',
+              to: 'NO-SUCH-MARK',
+              includes: [/Released lock \S+ \(e2e-update-2\)/],
+              excludes: [/Could not release/]
+            }
+          ]
+        },
+        {
+          job: 'E22 E23',
+          steps: {
+            'E22 check disabled and still held': 'success',
+            'E22 check enabled': 'success',
+            'E23 a permission the user lacks (Reserve for set-note)': 'failure',
+            'E23 a resource the lock does not hold': 'failure',
+            'E23 after the release': 'failure',
+            'E23 check (all three refused, nothing changed)': 'success'
+          },
+          logs: [
+            {
+              what: 'E22: disabled while held',
+              from: 'E22-disable',
+              to: 'E22-disable-end',
+              includes: [
+                /Resource e2e-update-1 disabled: E22 disabled while held/
+              ]
+            },
+            {
+              what: 'E23: 403 names the missing permission',
+              from: 'E23-permission',
+              to: 'E23-not-held',
+              includes: [
+                /HTTP 403/,
+                /MISSING_PERMISSION/,
+                /Lockable Resources\/Reserve \(setNote\)/
+              ]
+            },
+            {
+              what: 'E23: 404 for a resource the lock does not hold',
+              from: 'E23-not-held',
+              to: 'E23-released',
+              includes: [/HTTP 404/, /RESOURCE_NOT_HELD/]
+            },
+            {
+              what: 'E23: 410 after the release',
+              from: 'E23-released',
+              to: 'E23-end',
+              includes: [/HTTP 410/, /no longer active on the server/]
+            }
+          ]
+        }
+      ]
+    : [
+        {
+          job: 'E24',
+          steps: {
+            'E24 update (the server does not have the call)': 'failure'
+          },
+          logs: [
+            {
+              what: 'E24: an older server -> update the plugin',
+              from: 'E24-update',
+              to: 'E24-update-end',
+              includes: [
+                /The server does not support updates/,
+                /update the Lockable Resources plugin on the server/
+              ]
+            }
+          ]
+        }
+      ]),
   { job: 'verify-failures' }
 ]
 
@@ -461,6 +555,17 @@ function checkAudit() {
       'REMOTE ACQUIRED, REMOTE RELEASED, LOCAL ACQUIRED, LOCAL RELEASED',
     kinds('e2e-interop-2')
   )
+  if (UPDATE) {
+    // E21's resource is disabled when released: the skip-if-locked request
+    // in verify-failures must not get it.
+    for (const [resource, what] of [
+      ['e2e-update-2', 'E21: held once, then given to no one while disabled'],
+      ['e2e-update-1', 'E22: held once (the update leaves the lock alone)']
+    ]) {
+      const k = kinds(resource)
+      record(what, k === 'REMOTE ACQUIRED, REMOTE RELEASED', k)
+    }
+  }
   for (const os of OSES) {
     const k = kinds(`e2e-basic-${os}`)
     record(

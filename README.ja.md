@@ -252,7 +252,7 @@ jobs:
 | `reason`                        | `<workflow> #<run> (<job>) <run URL>` | 占有中、Jenkins の _Lockable Resources_ ページに表示されます。リソースがなぜ使用中か、他の人に分かるようにするためのものです                                                                                                                                                      |
 | `client-id`                     | `github-actions:<owner>/<repo>`       | Jenkins のページで占有中のリソースの横に表示され、どのクライアントが占有しているかを示します                                                                                                                                                                                      |
 
-※ Jenkins Pipeline の `lock()` の引数のうち、上記以外のもの (`serverId`、`shareId`、1611 で増えた `candidates`・`onReleaseDelay`・`onCancelDelay`) には非対応です。
+※ Jenkins Pipeline の `lock()` の引数のうち、上記以外のもの (`serverId`、`shareId`、1611 で増えた `candidates`・`onReleaseDelay`・`onCancelDelay`、1641 で増えた `access`) には非対応です。
 
 解放のステップ (`/release`) の入力パラメーターは `lock-id` と、同じ `server-url`・`username`・`token` です。
 

@@ -46,6 +46,9 @@ jobs:
     outputs:
       since: ${{ steps.pre.outputs.since }}
       version: ${{ steps.pre.outputs.version }}
+      # true when the server has POST /lease/{lockId}/update (#1154): E21-E23
+      # run there, E24 where it does not.
+      update: ${{ steps.pre.outputs.update }}
     steps:
       - uses: actions/checkout@v5
       - name: Check the plugin version and reset the server
@@ -757,6 +760,210 @@ jobs:
       - name: E18 check free
         run: $E2E resource e2e-net-1 FREE
 
+  # E21: a step fails while holding; an `if: failure()` step disables the
+  # resource before the post step releases it (the README's example, with the
+  # name from the lock step's variable). verify-failures then checks that the
+  # free but disabled resource is given to no lock request, and enables it.
+  e21:
+    name: E21
+    needs: preflight
+    if: needs.preflight.outputs.update == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      lock-id: ${{ steps.lock.outputs.lock-id }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: E21 lock
+        id: lock
+        uses: ./
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          resource: e2e-update-2
+          variable: UPD
+          timeout-for-allocate-resource: 5
+      - name: E21 fail on purpose
+        run: exit 1
+      - if: failure()
+        run: echo "E2E-MARK E21-update"
+      - name: E21 disable (if failure)
+        if: failure()
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.lock.outputs.lock-id }}
+          resource: ${{ env.UPD0 }}
+          disabled-cause: E2E run ${{ github.run_id }} found it broken
+      - if: failure()
+        run: echo "E2E-MARK E21-update-end"
+      - name: E21 check disabled and still held
+        if: failure()
+        run: |
+          out=$($E2E admin info e2e-update-2)
+          echo "$out"
+          grep -qx 'disabled=true' <<<"$out"
+          grep -qx 'locked=true' <<<"$out"
+          grep -qxF "disabledCause=[remote: github-actions:${GITHUB_REPOSITORY}] E2E run ${GITHUB_RUN_ID} found it broken" <<<"$out"
+          $E2E lock '${{ steps.lock.outputs.lock-id }}' ACQUIRED
+          echo "E2E-MARK E21-post"
+
+  # E22 E23: the update step on a held resource. E22 disables and enables it
+  # while holding it (a label lock: the name comes from the resources output).
+  # E23 is refused by the server each time, and nothing changes: a permission
+  # the user lacks (403), a resource the lock does not hold (404), a released
+  # lock (410).
+  update:
+    name: E22 E23
+    needs: preflight
+    if: needs.preflight.outputs.update == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+      - name: E22 lock (label)
+        id: e22
+        uses: ./
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          label: e2e-update-pool
+          quantity: 1
+          timeout-for-allocate-resource: 5
+      - run: echo "E2E-MARK E22-disable"
+      - name: E22 disable
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e22.outputs.lock-id }}
+          resource: ${{ fromJSON(steps.e22.outputs.resources)[0] }}
+          disabled-cause: E22 disabled while held
+      - run: echo "E2E-MARK E22-disable-end"
+      - name: E22 check disabled and still held
+        run: |
+          out=$($E2E admin info e2e-update-1)
+          echo "$out"
+          grep -qx 'disabled=true' <<<"$out"
+          grep -qx 'locked=true' <<<"$out"
+          grep -qxF "disabledCause=[remote: github-actions:${GITHUB_REPOSITORY}] E22 disabled while held" <<<"$out"
+          $E2E lock '${{ steps.e22.outputs.lock-id }}' ACQUIRED
+      - name: E22 enable
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e22.outputs.lock-id }}
+          resource: ${{ fromJSON(steps.e22.outputs.resources)[0] }}
+          enable: true
+      - name: E22 check enabled
+        run: |
+          out=$($E2E admin info e2e-update-1)
+          echo "$out"
+          grep -qx 'disabled=false' <<<"$out"
+          grep -qx 'disabledCause=' <<<"$out"
+      - name: E22 release
+        uses: ./release
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e22.outputs.lock-id }}
+      - name: E22 check free
+        run: $E2E resource e2e-update-1 FREE
+
+      - name: E23 lock
+        id: e23
+        uses: ./
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          resource: e2e-update-3
+          timeout-for-allocate-resource: 5
+      - run: echo "E2E-MARK E23-permission"
+      - name: E23 a permission the user lacks (Reserve for set-note)
+        id: e23a
+        continue-on-error: true
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e23.outputs.lock-id }}
+          resource: e2e-update-3
+          disabled-cause: E23 must not stick
+          set-note: E23 must not stick
+      - run: echo "E2E-MARK E23-not-held"
+      - name: E23 a resource the lock does not hold
+        id: e23b
+        continue-on-error: true
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e23.outputs.lock-id }}
+          resource: e2e-update-4
+          disabled-cause: E23 must not stick
+      - name: E23 release
+        uses: ./release
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e23.outputs.lock-id }}
+      - run: echo "E2E-MARK E23-released"
+      - name: E23 after the release
+        id: e23c
+        continue-on-error: true
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.e23.outputs.lock-id }}
+          resource: e2e-update-3
+          disabled-cause: E23 must not stick
+      - run: echo "E2E-MARK E23-end"
+      - name: E23 check (all three refused, nothing changed)
+        run: |
+          for o in '${{ steps.e23a.outcome }}' '${{ steps.e23b.outcome }}' '${{ steps.e23c.outcome }}'; do
+            test "$o" = failure
+          done
+          for r in e2e-update-3 e2e-update-4; do
+            out=$($E2E admin info "$r")
+            echo "$out"
+            grep -qx 'disabled=false' <<<"$out"
+            grep -qx 'note=' <<<"$out"
+          done
+          $E2E resource e2e-update-3 FREE
+
+  # E24: a server without the update call (1560): the step fails at once,
+  # says to update the plugin, and leaves the lock alone.
+  e24:
+    name: E24
+    needs: preflight
+    if: needs.preflight.outputs.update == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: E24 lock
+        id: lock
+        uses: ./
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          resource: e2e-update-3
+          timeout-for-allocate-resource: 5
+      - run: echo "E2E-MARK E24-update"
+      - name: E24 update (the server does not have the call)
+        id: e24
+        continue-on-error: true
+        uses: ./update
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.lock.outputs.lock-id }}
+          resource: e2e-update-3
+          disabled-cause: E24
+      - run: echo "E2E-MARK E24-update-end"
+      - name: E24 check
+        run: |
+          test '${{ steps.e24.outcome }}' = failure
+          $E2E lock '${{ steps.lock.outputs.lock-id }}' ACQUIRED
+      - name: E24 release
+        uses: ./release
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          lock-id: ${{ steps.lock.outputs.lock-id }}
+      - name: E24 check free
+        run: $E2E resource e2e-update-3 FREE
+
   # E12 pauses the whole server, so it runs after the parallel cases.
   e12:
     name: E12
@@ -778,7 +985,10 @@ jobs:
         e17,
         e18,
         e19,
-        e20
+        e20,
+        e21,
+        update,
+        e24
       ]
     if: always() && needs.preflight.result == 'success'
     runs-on: ubuntu-latest
@@ -817,7 +1027,7 @@ jobs:
         run: $E2E admin accept true
 
   verify-failures:
-    needs: [preflight, e09, e11, e15, e16, e17, e19, e20]
+    needs: [preflight, e09, e11, e15, e16, e17, e19, e20, e21]
     if: always() && needs.preflight.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -854,6 +1064,30 @@ jobs:
         run: |
           test -n '${{ needs.e20.outputs.lock-id }}'
           E2E_TIMEOUT=150 $E2E lock '${{ needs.e20.outputs.lock-id }}' STALE
+      - name: E21 the disabled resource is free, but stays disabled
+        if: always() && needs.preflight.outputs.update == 'true'
+        run: |
+          test -n '${{ needs.e21.outputs.lock-id }}'
+          $E2E lock '${{ needs.e21.outputs.lock-id }}' FAILED/RELEASED,GONE
+          $E2E resource e2e-update-2 FREE
+          out=$($E2E admin info e2e-update-2)
+          echo "$out"
+          grep -qx 'disabled=true' <<<"$out"
+      - name: E21 lock the disabled resource (skip-if-locked)
+        id: e21skip
+        if: always() && needs.preflight.outputs.update == 'true'
+        uses: ./
+        with:
+          token: ${{ secrets.E2E_ROBOT_TOKEN }}
+          resource: e2e-update-2
+          skip-if-locked: true
+      - name: E21 not given; an administrator enables it
+        if: always() && needs.preflight.outputs.update == 'true'
+        run: |
+          test '${{ steps.e21skip.outputs.acquired }}' = false
+          out=$($E2E admin enable e2e-update-2)
+          echo "$out"
+          grep -qx 'disabled=false' <<<"$out"
       - name: An administrator releases the STALE lease
         if: always()
         run: |
@@ -880,6 +1114,9 @@ jobs:
         e18,
         e19,
         e20,
+        e21,
+        update,
+        e24,
         e12,
         verify-failures
       ]
@@ -897,6 +1134,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           E2E_SINCE: ${{ needs.preflight.outputs.since }}
           E2E_VERSION: ${{ needs.preflight.outputs.version }}
+          E2E_UPDATE: ${{ needs.preflight.outputs.update }}
           E06P_HIGH: ${{ needs.e06p-high.outputs.lock-id }}
           E06P_LOW: ${{ needs.e06p-low.outputs.lock-id }}
         run: node e2e/tools/judge.mjs

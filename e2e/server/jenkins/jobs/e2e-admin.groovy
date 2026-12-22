@@ -24,11 +24,22 @@ def rlm = RemoteLockManager.get()
 def records = { -> rlm.@records.values().toList() }
 def requested = { req -> ([req?.resource] + (req?.extra ?: []).collect { it.resource }).findAll { it } }
 def e2eResources = { -> lrm.resources.findAll { it.name.startsWith('e2e-') } }
+// Disabling a resource came with #1114; 1560 has no disabledCause.
+def canDisable = lrm.respondsTo('setDisabledCause')
+def disabledOf = { r -> canDisable && r.disabled }
 
 switch (op) {
   case 'version':
     say('version=' + Jenkins.get().pluginManager.getPlugin('lockable-resources').version)
     say('acceptNewAcquires=' + lrm.acceptNewAcquires)
+    // POST /lease/{lockId}/update (#1154): the update cases run only where it exists.
+    def update = true
+    try {
+      Jenkins.get().pluginManager.uberClassLoader.loadClass('org.jenkins.plugins.lockableresources.RemoteUpdateLockStepExecution')
+    } catch (ClassNotFoundException e) {
+      update = false
+    }
+    say('update=' + update)
     break
 
   case 'reset':
@@ -48,6 +59,12 @@ switch (op) {
     if (stuck) {
       lrm.reset(stuck)
       stuck.each { say("reset=${it.name}") }
+    }
+    // E21 leaves a resource disabled on purpose; a run that stopped early
+    // may leave it so.
+    e2eResources().findAll { disabledOf(it) }.each {
+      lrm.setDisabledCause(it, null)
+      say("enabled=${it.name}")
     }
     lrm.acceptNewAcquires = true
     lrm.save()
@@ -70,6 +87,27 @@ switch (op) {
     lrm.acceptNewAcquires = arg == 'true'
     lrm.save()
     say("acceptNewAcquires=${lrm.acceptNewAcquires}")
+    break
+
+  case 'info':
+    // What the update cases check: the resource's state as the page shows it.
+    // (Each case of this switch shares one scope: the names must differ.)
+    def shown = lrm.fromName(resourceArg())
+    if (shown == null) fail("no such resource: ${arg}")
+    say("name=${shown.name}")
+    say("locked=${shown.locked}")
+    say("disabled=${disabledOf(shown)}")
+    say("disabledCause=${canDisable ? (shown.disabledCause ?: '') : ''}")
+    say("note=${shown.note ?: ''}")
+    say("labels=${shown.labels}")
+    break
+
+  case 'enable':
+    // An administrator enabling a resource again (the Enable button).
+    def target = lrm.fromName(resourceArg())
+    if (target == null) fail("no such resource: ${arg}")
+    if (canDisable) lrm.setDisabledCause(target, null)
+    say("disabled=${disabledOf(target)}")
     break
 
   case 'release-stale':
