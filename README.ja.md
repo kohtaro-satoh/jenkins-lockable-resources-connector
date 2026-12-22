@@ -13,7 +13,7 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 ## 必要なもの
 
 - Jenkins コントローラー (リソースを管理し、本 Action の占有要求・解放要求 (REST) を受け付けて処理をするサーバー)
-  - Jenkins で動作している lockable-resources は **1560.va_b_cd589f23eb_** 以上 (`group` 入力パラメーターを使うなら 1588 以上、変更のステップ (`/update`) を使うなら [#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154) を取り込んだ版以上 (未リリース))
+  - Jenkins で動作している lockable-resources は **1560.va_b_cd589f23eb_** 以上 (`group` 入力パラメーターを使うなら 1588 以上、変更のステップ (`/update`) を使うなら 1642 以上)
 - Jenkins にネットワークが到達可能なランナー (Jenkins が社内サーバーであるならセルフホステッド ランナー (self-hosted runner) が必要かもしれません)
 
 ### Jenkins 側の準備

@@ -464,7 +464,7 @@ combination of the inputs.
 
 The plugin's remote `updateLock`
 ([jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154),
-not yet released): `POST /lease/{lockId}/update` changes a resource that the
+in 1642.vd7a_eb_a_8c8a_53): `POST /lease/{lockId}/update` changes a resource that the
 lock holds, with the options of the `updateLock` step, by the same code as a
 local `updateLock`.
 

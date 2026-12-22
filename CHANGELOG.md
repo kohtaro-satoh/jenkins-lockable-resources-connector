@@ -9,7 +9,8 @@ All notable changes to this action. The format follows
 ### Added
 
 - The update sub-action (`/update`), for the plugin's remote `updateLock`
-  ([jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154)):
+  ([jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154),
+  lockable-resources 1642 or later):
   changes a resource that a lock of this action holds, with the options of
   the `updateLock` step (`disabled-cause`, `enable`, `set-note`,
   `set-labels`, `add-labels`, `remove-labels`, `create-resource`,

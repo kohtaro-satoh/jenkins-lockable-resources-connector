@@ -383,7 +383,7 @@ token だけは環境変数から読まない。ジョブの `env:` に置くと
 ### 5.6 update サブアクション
 
 プラグインの remote `updateLock`
-（[jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154)、未リリース）を使う。
+（[jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154)、1642.vd7a_eb_a_8c8a_53 で入った）を使う。
 `POST /lease/{lockId}/update` は、そのロックが保持しているリソースを `updateLock` ステップのオプションで変更する。
 サーバーはローカルの `updateLock` と同じコードで実行する。
 
