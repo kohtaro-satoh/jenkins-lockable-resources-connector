@@ -407,57 +407,63 @@ async function checkJobs() {
         step ? `got ${step.conclusion}` : 'step not found'
       )
     }
-    if (exp.logs || exp.job.startsWith('E01 E02 E10')) {
-      const log = await gh(`/repos/${repo}/actions/jobs/${job.id}/logs`)
-      for (const l of exp.logs ?? []) {
-        const text = section(log, l.from, l.to)
-        if (text === undefined) {
+    // A job that never ran (no runner, say) has no log: record that and go
+    // on with the other jobs.
+    try {
+      if (exp.logs || exp.job.startsWith('E01 E02 E10')) {
+        const log = await gh(`/repos/${repo}/actions/jobs/${job.id}/logs`)
+        for (const l of exp.logs ?? []) {
+          const text = section(log, l.from, l.to)
+          if (text === undefined) {
+            record(
+              `${exp.job}: ${l.what}`,
+              false,
+              `marker ${l.from} not in the log`
+            )
+            continue
+          }
+          const missing = (l.includes ?? [])
+            .filter((re) => !re.test(text))
+            .map(String)
+          const present = (l.excludes ?? [])
+            .filter((re) => re.test(text))
+            .map(String)
           record(
             `${exp.job}: ${l.what}`,
-            false,
-            `marker ${l.from} not in the log`
+            missing.length === 0 && present.length === 0,
+            [
+              ...missing.map((m) => `missing ${m}`),
+              ...present.map((p) => `found ${p}`)
+            ].join('; ')
           )
-          continue
         }
-        const missing = (l.includes ?? [])
-          .filter((re) => !re.test(text))
-          .map(String)
-        const present = (l.excludes ?? [])
-          .filter((re) => re.test(text))
-          .map(String)
+        if (exp.job.startsWith('E01 E02 E10')) {
+          // Not the action's doing, but users should know: the runner lists the
+          // variables of GITHUB_ENV in the header of every later step.
+          const after = section(log, 'E02-lock-end', 'NO-SUCH-MARK') ?? ''
+          const n = (after.match(PROPERTY_VALUE) ?? []).length
+          record(
+            `${exp.job}: (info) property values in later steps' log headers`,
+            true,
+            `${n} occurrence(s)`
+          )
+        }
+      }
+      for (const a of exp.annotations ?? []) {
+        const list = await gh(
+          `/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`
+        )
+        const found = list.some(
+          (x) => x.annotation_level === a.level && a.message.test(x.message)
+        )
         record(
-          `${exp.job}: ${l.what}`,
-          missing.length === 0 && present.length === 0,
-          [
-            ...missing.map((m) => `missing ${m}`),
-            ...present.map((p) => `found ${p}`)
-          ].join('; ')
+          `${exp.job}: ${a.what}`,
+          found,
+          found ? '' : `${list.length} annotations, none matching ${a.message}`
         )
       }
-      if (exp.job.startsWith('E01 E02 E10')) {
-        // Not the action's doing, but users should know: the runner lists the
-        // variables of GITHUB_ENV in the header of every later step.
-        const after = section(log, 'E02-lock-end', 'NO-SUCH-MARK') ?? ''
-        const n = (after.match(PROPERTY_VALUE) ?? []).length
-        record(
-          `${exp.job}: (info) property values in later steps' log headers`,
-          true,
-          `${n} occurrence(s)`
-        )
-      }
-    }
-    for (const a of exp.annotations ?? []) {
-      const list = await gh(
-        `/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`
-      )
-      const found = list.some(
-        (x) => x.annotation_level === a.level && a.message.test(x.message)
-      )
-      record(
-        `${exp.job}: ${a.what}`,
-        found,
-        found ? '' : `${list.length} annotations, none matching ${a.message}`
-      )
+    } catch (e) {
+      record(`${exp.job}: logs and annotations`, false, e.message)
     }
   }
 }
