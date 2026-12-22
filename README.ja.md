@@ -13,7 +13,7 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 ## 必要なもの
 
 - Jenkins コントローラー (リソースを管理し、本 Action の占有要求・解放要求 (REST) を受け付けて処理をするサーバー)
-  - Jenkins で動作している lockable-resources は **1560.va_b_cd589f23eb_** 以上 (`group` 入力パラメーターを使うなら 1588 以上、変更のステップ (`/update`) を使うなら 1642 以上)
+  - Jenkins で動作している lockable-resources は **1560.va_b_cd589f23eb_** 以上 (`group` 入力パラメーターを使うなら 1588 以上、リソースの状態を変更する機能 (`/update`) を使うなら 1642 以上)
 - Jenkins にネットワークが到達可能なランナー (Jenkins が社内サーバーであるならセルフホステッド ランナー (self-hosted runner) が必要かもしれません)
 
 ### Jenkins 側の準備
@@ -22,7 +22,7 @@ _この文書は [README.md](README.md) の日本語版です。万が一内容�
 ](https://plugins.jenkins.io/lockable-resources/#plugin-content-on-the-server-the-controller-that-owns-the-resource) を参照ください。
 
 1. remote API を有効にし、**expose label** を設定します。GitHub Actions からロックさせたいリソースにそのラベルを付加します。
-2. 専用ユーザーを作り、**Overall/Read** と **Lockable Resources/RemoteUse** 権限だけを与えます。変更のステップ (`/update`) で占有中のリソースを変更するなら、変更に応じた権限も与えます (例えば無効化には **Lockable Resources/Disable**。[占有中のリソースを変更する](#占有中のリソースを変更する-update) を参照)。
+2. 専用ユーザーを作り、**Overall/Read** と **Lockable Resources/RemoteUse** 権限だけを与えます。リソースの状態を変更する機能 (`/update`) を使うなら、変更の内容に応じた権限も与えます (例えば無効化には **Lockable Resources/Disable**。[占有中のリソースの状態を変更する](#占有中のリソースの状態を変更する-update) を参照)。
 3. そのユーザーの **API トークン** を作り本 Action で認証に使います。パスワードでは動きません (CSRF crumb の検査で拒否されます)。
 
 ## 使い方
@@ -191,9 +191,9 @@ jobs:
 - 複数リソースの解放は、それぞれの占有要求で受け取った `lock-id` を使って個別に解放します。
 - skip-if-locked 占有要求でかつリソースが占有できなかったときの lock ID にはリソースが紐づいていないので、解放のステップはその lock ID を受け取っても何もしません (エラーにならず成功します)。
 
-### 占有中のリソースを変更する (`/update`)
+### 占有中のリソースの状態を変更する (`/update`)
 
-変更のステップ (`/update`) は、占有中のリソースを Jenkins Pipeline の `updateLock` と同じオプションで変更します。
+状態変更のステップ (`/update`) は、占有中のリソースの状態を Jenkins Pipeline の `updateLock` と同じオプションで変更します。
 よくある使い方は、壊れていると分かったリソースを解放前に無効化して、誰も確かめていないリソースを次のジョブや Jenkins Pipeline が占有しないようにすることです。
 
 ```yaml
@@ -217,10 +217,10 @@ jobs:
 ```
 
 - 変更できるのは、その lock ID で占有中のリソースだけです。占有していないリソースを指定すると失敗します。リソースを新しく作ることもありません。
-- 変更のステップは、解放のステップより前に置きます。解放の後の変更要求は失敗します。`if: failure()` のステップは post ステップより先に動くので、上の例ではジョブの終わりの解放より前に無効化されます。
+- 状態変更のステップは、解放のステップより前に置きます。解放の後の状態変更要求は失敗します。`if: failure()` のステップは post ステップより先に動くので、上の例ではジョブの終わりの解放より前に無効化されます。
 - 無効化したリソースは解放後も無効のままで、どの占有要求にも渡されません (無効化した時点でキューで待っていた要求にも渡されません)。Jenkins の _Lockable Resources_ ページの Enable ボタンで有効に戻すまで、この状態が続きます。Jenkins のページには、原因が `[remote: <client-id>] <disabled-cause>` と表示されます。
 - Jenkins サーバーは、RemoteUse に加えて、変更の内容に応じた権限を確かめます。無効化・有効化 (`disabled-cause`・`enable`) は **Disable**、ラベル (`set-labels`・`add-labels`・`remove-labels`) と `create-resource`・`delete-resource` は **Configure**、`set-note` は **Reserve** です。権限が足りなければ何も変更せずに失敗します。
-- 変更要求にエラー応答が返ったら、ステップは失敗します (Jenkins Pipeline の `updateLock` と同じ)。応答が無いか一時的なエラー応答なら、解放要求と同じく約 60 秒まで再送します。
+- 状態変更要求にエラー応答が返ったら、ステップは失敗します (Jenkins Pipeline の `updateLock` と同じ)。応答が無いか一時的なエラー応答なら、解放要求と同じく約 60 秒まで再送します。
 - 本 Action は、オプションの組み合わせや権限を確かめずに Jenkins サーバーへ送ります。判断は Jenkins サーバーが行い、Jenkins Pipeline の `updateLock` と同じメッセージを返してきます。
 
 ## 入力パラメーター
@@ -256,7 +256,7 @@ jobs:
 
 解放のステップ (`/release`) の入力パラメーターは `lock-id` と、同じ `server-url`・`username`・`token` です。
 
-変更のステップ (`/update`) の入力パラメーターは次のとおりです。括弧内は Jenkins Pipeline の `updateLock` の引数です。
+状態変更のステップ (`/update`) の入力パラメーターは次のとおりです。括弧内は Jenkins Pipeline の `updateLock` の引数です。
 
 | 入力パラメーター                  | 既定値  | 説明                                                                                             |
 | --------------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
@@ -323,8 +323,8 @@ extra: |
 | `token` が空                                  | fork からのプルリクエストには secrets が渡されない                                                                                                                |
 | `/update` で HTTP 403 `MISSING_PERMISSION`    | ユーザーに、変更に応じた権限 (無効化なら Disable など) が無い。足りない権限はメッセージに出る                                                                     |
 | `/update` で HTTP 404 `RESOURCE_NOT_HELD`     | その lock ID で占有していないリソースを指定した                                                                                                                   |
-| `/update` で HTTP 410                         | 解放の後に変更要求を送った (変更のステップは解放のステップより前に置く)                                                                                           |
-| "The server does not support updates"         | Jenkins サーバーの lockable-resources が古い (変更要求を知らない)                                                                                                 |
+| `/update` で HTTP 410                         | 解放の後に状態変更要求を送った (状態変更のステップは解放のステップより前に置く)                                                                                   |
+| "The server does not support updates"         | Jenkins サーバーの lockable-resources が古い (状態変更要求を知らない)                                                                                             |
 
 ## セキュリティ
 
@@ -349,7 +349,7 @@ post ステップは、キューに積まれたままでまだ占有できてい
 | 占有要求         | `POST /acquire/` (占有できるまで `GET /acquire/{lock-id}/` で状態を問い合わせる) |
 | heartbeat        | `POST /lease/{lock-id}/heartbeat`                                                |
 | 解放要求         | `POST /lease/{lock-id}/release` (キューで待っている占有要求の取り下げも同じ)     |
-| 変更要求         | `POST /lease/{lock-id}/update`                                                   |
+| 状態変更要求     | `POST /lease/{lock-id}/update`                                                   |
 
 - [docs/design.ja.md](docs/design.ja.md): 設計とその理由
 - [docs/testing.ja.md](docs/testing.ja.md): 単体・結合・ランナー挙動・E2E のテストと結果
