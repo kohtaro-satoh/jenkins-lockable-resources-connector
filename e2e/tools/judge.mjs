@@ -280,9 +280,8 @@ const EXPECTED = [
           steps: {
             'E22 check disabled and still held': 'success',
             'E22 check enabled': 'success',
-            'E23 a permission the user lacks (Reserve for set-note)': 'failure',
-            'E23 a resource the lock does not hold': 'failure',
-            'E23 after the release': 'failure',
+            // The refused steps carry continue-on-error, so the API reports
+            // them as success; the check step tests their outcome.
             'E23 check (all three refused, nothing changed)': 'success'
           },
           logs: [
@@ -323,7 +322,8 @@ const EXPECTED = [
         {
           job: 'E24',
           steps: {
-            'E24 update (the server does not have the call)': 'failure'
+            // continue-on-error: the check step tests the update's outcome.
+            'E24 check': 'success'
           },
           logs: [
             {
