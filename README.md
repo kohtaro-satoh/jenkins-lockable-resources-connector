@@ -511,7 +511,7 @@ This action itself does not print property values, but the runner displays varia
 - `http://` URLs work, but trigger a warning because Basic auth sends the token in plain text.
 - Redirects are not followed, so credentials are never sent to another URL.
 - Use `NODE_EXTRA_CA_CERTS` for self-signed certificates. There is no option to disable certificate verification.
-- Examples use `@v1`, though GitHub recommends pinning third-party actions to a commit SHA (e.g., `@<commit-sha> # v1.0.0`). Dependabot supports updating that format as well.
+- Examples use `@v1`, though GitHub recommends pinning third-party actions to a commit SHA (e.g., `@<commit-sha> # v1.1.0`). Dependabot supports updating that format as well.
 
 ## How it works
 
