@@ -76,6 +76,7 @@ API トークンなら CSRF crumb は要らない（パスワードだと crumb 
 | 状態確認         | `GET /acquire/{lockId}/`         | 200 `{lockId, state, errorCode?, resources?, lockEnvVars?}`、404 `LOCK_NOT_FOUND`   |
 | 生存通知         | `POST /lease/{lockId}/heartbeat` | 204、410 `LOCK_STALE`、410 `LOCK_NOT_FOUND`                                         |
 | 解放・取り下げ   | `POST /lease/{lockId}/release`   | 204（冪等。QUEUED の要求も取り下げられる）                                         |
+| 変更             | `POST /lease/{lockId}/update`    | 204、400 / 403 `MISSING_PERMISSION` / 404 `RESOURCE_NOT_HELD` / 409 / 410（§5.6）   |
 | 一覧             | `GET /resources/`                | 使わない（§11）                                                                     |
 
 サーバ側の時間の決まり（クライアントからは変えられない）:
@@ -194,6 +195,7 @@ jobs:
 | ロックのステップ（main） | `action.yml` の `runs.main`                       | 入力の検証 → acquire → ポーリング → ACQUIRED なら環境変数と出力を出し、heartbeat プロセスを起動して終わる。引き渡し前に失敗・キャンセルされたら要求を取り下げる |
 | heartbeat プロセス       | ロックのステップが detached で起動する Node プロセス | 10 秒ごとに heartbeat を送る。ログと状態を `$RUNNER_TEMP` の下に書く                                                                                        |
 | release サブアクション   | `release/action.yml`                              | 任意。ジョブの終わりより前に放すためのもの。release を送る（一時的な失敗は再送）→ heartbeat プロセスを止める。再送しきれなければ止めて警告する |
+| update サブアクション    | `update/action.yml`                               | 任意。保持中のリソースを変更する（`updateLock`）。update を送る（一時的な失敗は再送）。届かない・サーバーが拒否したら失敗する（§5.6） |
 | post                     | `action.yml` の `runs.post`（`post-if: always()`） | ジョブの終わりに、ジョブの成否にかかわらず走る。保持中のロックは release ステップと同じ手順で解放する。引き渡し前の要求は取り下げる。ジョブサマリーを出す |
 
 release ステップ（と、解放するときの post ステップ）が release を送ってから heartbeat を止める順にしているのは、
@@ -378,6 +380,41 @@ token だけは環境変数から読まない。ジョブの `env:` に置くと
   注釈を 10 件までしか残さないので、最大 19 件の再送の警告が、肝心の警告（release が届かなかった、管理者の解放が要る）を
   押し出してしまう。警告は結果にだけ使う。
 
+### 5.6 update サブアクション
+
+プラグインの remote `updateLock`
+（[jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154)、1642.vd7a_eb_a_8c8a_53 で入った）を使う。
+`POST /lease/{lockId}/update` は、そのロックが保持しているリソースを `updateLock` ステップのオプションで変更する。
+サーバーはローカルの `updateLock` と同じコードで実行する。
+
+| 入力                                          | 必須 | 送る形（ステップのオプション）                         |
+| --------------------------------------------- | ---- | ------------------------------------------------------ |
+| `lock-id`                                     | ○    | パス                                                   |
+| `resource`                                    | ○    | `resource`                                             |
+| `disabled-cause`                              |      | `disabledCause`                                        |
+| `enable`                                      |      | `"disabledCause": null`                                |
+| `set-note`                                    |      | `setNote`                                              |
+| `set-labels` / `add-labels` / `remove-labels` |      | `setLabels` / `addLabels` / `removeLabels`             |
+| `create-resource` / `delete-resource`         |      | `createResource` / `deleteResource`（`true` のときだけ） |
+| `server-url` / `username` / `token`           | ○    | §5.1 と同じ（同じ読み替え規則）                        |
+
+- 与えられたものだけを送る。プラグインのクライアント（`RemoteUpdateLockStepExecution.toJson`）と同じで、空の文字列の入力は
+  送らず、真偽値は `true` のときだけ送る。
+- **独自のチェックは持たない。** オプションの組み合わせ（ステップの `validate()`）、オプションごとの権限（RemoteUse に加え、
+  `disabledCause` は Disable、ラベルと `createResource`・`deleteResource` は Configure、`setNote` は Reserve）、そのロックが
+  リソースを保持しているか、はサーバーが判断する（400、403 `MISSING_PERMISSION`、404 `RESOURCE_NOT_HELD`）。この Action が
+  確かめるのは入力の型と、1 つの要求では表せない `enable` と `disabled-cause` の併用だけ。`resource` が無ければそのまま送り、
+  サーバーが 400 `MISSING_RESOURCE` を返す。
+- **`enable`。** 与えられなかった入力は空文字として読まれるので、空の `disabled-cause` をパイプラインの
+  `disabledCause: ''` のように「有効化」とは読めず、「指定なし」とする。`enable: true` が `"disabledCause": null` を送る。
+  実際には同じロックの中で無効化を取り消すのにしか使えない。無効化されたリソースはどの取得要求にも渡されないので、
+  後のジョブがそれを保持して有効化することはできない。
+- **失敗したらステップを失敗にする。** remote とローカルの `updateLock` と同じ。プラグインのクライアントと違い、一時的な
+  失敗は release と同じく再送する（§5.4。3 秒ごとに 20 回まで）。何度当てても結果は同じである。
+- 410（ロックが解放済み、または取得されていない）と、`errorCode` の無い 404（その呼び出しを持たない版のプラグイン。
+  サーバー自身の 404 には errorCode が付く）には、プラグインのクライアントと同じ説明を付ける。
+- 状態ファイルは読み書きせず、heartbeat プロセスにも触らない。サーバーは ACQUIRED と STALE の lease の変更を受け付ける。
+
 ## 6. 失敗時の挙動
 
 プラグインのクライアント（[`RemoteLockSession`](https://github.com/jenkinsci/lockable-resources-plugin/blob/82532cdd3585ebefb06241c04aaf6201b4acb5b3/src/main/java/org/jenkins/plugins/lockableresources/remote/RemoteLockSession.java)）と
@@ -402,6 +439,8 @@ token だけは環境変数から読まない。ジョブの `env:` に置くと
 | release ステップが無く、ジョブが成功              | ブロックの終わりで解放               | 同じ                                                                                                                                     |
 | 保持中に lease が STALE になった                  | 解放する（確かめない）               | 同じ。release ステップか post が解放する                                                                                                 |
 | release の失敗                                    | 警告（1 回だけ）                     | release ステップ（または post）が再送する（その間も heartbeat は続く）。再送しきれなければ heartbeat を止めて警告する → STALE。post がもう一度試す |
+| update が 4xx                                     | 失敗                                 | 失敗。errorCode とメッセージを出す（§5.6）                                                                                               |
+| update で応答なし・5xx                            | 失敗（1 回だけ）                     | release と同じく再送する。再送しきれなければ失敗（§5.6）                                                                                 |
 | ランナーごと消える                                | —                                    | 何もできない。QUEUED の要求は allocate の期限まで残り、保持中の lease は約 60 秒後に STALE になる                                        |
 
 **ランナーが消える場合への備え**として、`timeout-for-allocate-resource` を付ける。付けておけば、残された QUEUED の要求は
@@ -440,11 +479,13 @@ token だけは環境変数から読まない。ジョブの `env:` に置くと
 .
 ├── action.yml                 # ロックのステップ（main + post）
 ├── release/action.yml         # release ステップ（任意）。runs.main は ../dist/release.js
+├── update/action.yml          # update ステップ（任意）。runs.main は ../dist/update.js
 ├── src/
-│   ├── entry/                 # バンドルの入口（main / post / release / heartbeat）
+│   ├── entry/                 # バンドルの入口（main / post / release / update / heartbeat）
 │   ├── main.ts                # ロックのステップ: 取得 → 引き渡し、失敗時の取り下げ
 │   ├── post.ts                # post ステップ: 保持中のロックの解放、取り下げ
 │   ├── release.ts             # release サブアクションと、post ステップが使う解放処理
+│   ├── update.ts              # update サブアクション（remote updateLock）
 │   ├── heartbeat.ts           # heartbeat のループ
 │   ├── daemon.ts              # heartbeat プロセスの起動と停止
 │   ├── client.ts              # REST クライアント（プラグインの RemoteApiClient 相当）
@@ -497,6 +538,7 @@ token だけは環境変数から読まない。ジョブの `env:` に置くと
 | 2026-11-26 | プロパティの値はマスクしない（§5.3）                                                              |
 | 2026-11-28 | 成功したジョブの終わりに post ステップが保持中のロックを解放する（`job.status` を入力の既定値で受け取る）。失敗のあとは STALE のまま残し、警告だけ出す。release ステップは任意（§4.1）。2026-12-01 に置き換え |
 | 2026-12-01 | プラグインのクライアントと同じ挙動にする: post ステップはジョブの成否にかかわらず保持中のロックを解放する。release は STALE かどうかを確かめずに送る（持ち主の release は STALE の lease を正常に終わらせる）。release が届かなくても警告だけにする（§4.1） |
+| 2026-12-11 | プラグインの remote `updateLock` に update サブアクションで対応する（§5.6）。独自のチェックは持たずサーバーが判断する。有効化は `enable: true`。失敗したらステップを失敗にする。一時的な失敗は release と同じく再送する |
 | 未決       | 公開先: このリポジトリのまま GitHub Marketplace に出すか、jenkinsci 側に提案するか                |
 
 ## 13. 参照

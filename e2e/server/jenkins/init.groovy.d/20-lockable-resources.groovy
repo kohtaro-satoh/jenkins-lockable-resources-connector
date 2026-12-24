@@ -39,6 +39,10 @@ add('e2e-interop-2')                             // E07: Jenkins waits for Actio
 (1..5).each { add("e2e-fail-${it}") }            // E09, E11, E15, E16, E17
 add('e2e-maint-1')                               // E12
 add('e2e-net-1')                                 // E18
+add('e2e-update-1', 'e2e e2e-update-pool')       // E22 (by label)
+add('e2e-update-2')                              // E21
+add('e2e-update-3')                              // E23, E24
+add('e2e-update-4')                              // E23: held by nobody
 add('private-1', 'not-exposed')                  // E13: exists, but has no e2e label
 
 defs.each { d ->

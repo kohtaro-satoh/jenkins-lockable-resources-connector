@@ -181,6 +181,10 @@ class RemoteApiClient {
     async release(lockId, signal) {
         await this.send('POST', `/lease/${encodeURIComponent(lockId)}/release`, undefined, signal);
     }
+    /** POST /lease/{lockId}/update: updateLock for a resource the lock holds. */
+    async update(lockId, fields, signal) {
+        await this.send('POST', `/lease/${encodeURIComponent(lockId)}/update`, fields, signal);
+    }
     async send(method, path, body, signal) {
         const url = this.connection.serverUrl + API_BASE_PATH + path;
         const headers = {
@@ -30934,11 +30938,15 @@ function readConnection(get, env) {
     return { connection: { serverUrl, username, token }, warnings };
 }
 function readReleaseInputs(get, env) {
+    const lockId = readLockId(get);
+    return { ...readConnection(get, env), lockId };
+}
+function readLockId(get) {
     const lockId = get('lock-id').trim();
     if (!lockId) {
         throw new InputError("Input 'lock-id' is empty. Pass the lock step's output: `lock-id: ${{ steps.<id>.outputs.lock-id }}`.");
     }
-    return { ...readConnection(get, env), lockId };
+    return lockId;
 }
 
 /** Retries transient RemoteApiErrors (no response, 5xx, 408, 429); anything else is thrown at once. */

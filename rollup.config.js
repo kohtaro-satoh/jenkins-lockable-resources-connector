@@ -6,7 +6,7 @@ import { nodeResolve } from '@rollup/plugin-node-resolve'
 import typescript from '@rollup/plugin-typescript'
 import license from 'rollup-plugin-license'
 
-const entries = ['main', 'post', 'release', 'heartbeat']
+const entries = ['main', 'post', 'release', 'update', 'heartbeat']
 
 // Bundling drops the licence files of the packages it inlines, and their
 // licences (MIT) ask for the notices to travel with every copy. Each build

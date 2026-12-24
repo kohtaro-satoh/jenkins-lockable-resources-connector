@@ -210,6 +210,52 @@ describe('RemoteApiClient', () => {
     expect(error.errorCode).toBe('INVALID_JSON')
   })
 
+  it('sends an update as JSON, keeping a null disabledCause', async () => {
+    let seen: { method?: string; url?: string; type?: string; body?: string } =
+      {}
+    const connection = await rawServer((req, res) => {
+      let body = ''
+      req.on('data', (chunk: Buffer) => (body += chunk.toString()))
+      req.on('end', () => {
+        seen = {
+          method: req.method,
+          url: req.url,
+          type: req.headers['content-type'],
+          body
+        }
+        res.writeHead(204).end()
+      })
+    })
+    await new RemoteApiClient(connection).update('lr/1', {
+      resource: 'printer',
+      disabledCause: null
+    })
+    expect(seen).toEqual({
+      method: 'POST',
+      url: '/lockable-resources/remote/v1/lease/lr%2F1/update',
+      type: 'application/json',
+      body: '{"resource":"printer","disabledCause":null}'
+    })
+  })
+
+  it("reports an update's errorCode, and a bare 404 without one", async () => {
+    server = await FakeServer.start()
+    const client = new RemoteApiClient(server.connection())
+    const lockId = await client.acquire({ lockRequest: {} })
+    await client.status(lockId)
+    const notHeld = await caught(client.update(lockId, { resource: 'other' }))
+    expect(notHeld.status).toBe(404)
+    expect(notHeld.errorCode).toBe('RESOURCE_NOT_HELD')
+    await client.update(lockId, { resource: 'printer', setNote: 'n' })
+    expect(server.updates).toEqual([
+      { lockId, body: { resource: 'printer', setNote: 'n' } }
+    ])
+    server.options.updateSupported = false
+    const old = await caught(client.update(lockId, { resource: 'printer' }))
+    expect(old.status).toBe(404)
+    expect(old.errorCode).toBeUndefined()
+  })
+
   it('reports heartbeat 410 LOCK_STALE', async () => {
     server = await FakeServer.start()
     const client = new RemoteApiClient(server.connection())

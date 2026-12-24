@@ -8,13 +8,15 @@
 //
 // Environment: GH_TOKEN (actions: read), GITHUB_REPOSITORY, GITHUB_RUN_ID,
 // GITHUB_RUN_ATTEMPT, GITHUB_STEP_SUMMARY, E2E_SINCE, E06P_HIGH, E06P_LOW,
-// E2E_VERSION, plus what e2e.mjs needs for the audit trail.
+// E2E_VERSION, E2E_UPDATE, plus what e2e.mjs needs for the audit trail.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const OSES = ['ubuntu', 'windows', 'macos']
+// The server has POST /lease/{lockId}/update: E21-E23 run, E24 does not.
+const UPDATE = process.env.E2E_UPDATE === 'true'
 const PROPERTY_VALUE = /203\.0\.113\.\d+/g
 const RELEASING_AT_END =
   /Releasing lock \S+ \(e2e-fail-\d\) at the end of the job/
@@ -244,6 +246,98 @@ const EXPECTED = [
       }
     ]
   },
+  ...(UPDATE
+    ? [
+        {
+          job: 'E21',
+          conclusion: 'failure',
+          steps: {
+            'E21 fail on purpose': 'failure',
+            'E21 disable (if failure)': 'success',
+            'E21 check disabled and still held': 'success',
+            'Post E21 lock': 'success'
+          },
+          logs: [
+            {
+              what: 'E21: disabled by an if: failure() step',
+              from: 'E21-update',
+              to: 'E21-update-end',
+              includes: [
+                /Resource e2e-update-2 disabled: E2E run \d+ found it broken/
+              ]
+            },
+            {
+              what: 'E21: post releases the disabled resource',
+              from: 'E21-post',
+              to: 'NO-SUCH-MARK',
+              includes: [/Released lock \S+ \(e2e-update-2\)/],
+              excludes: [/Could not release/]
+            }
+          ]
+        },
+        {
+          job: 'E22 E23',
+          steps: {
+            'E22 check disabled and still held': 'success',
+            'E22 check enabled': 'success',
+            // The refused steps carry continue-on-error, so the API reports
+            // them as success; the check step tests their outcome.
+            'E23 check (all three refused, nothing changed)': 'success'
+          },
+          logs: [
+            {
+              what: 'E22: disabled while held',
+              from: 'E22-disable',
+              to: 'E22-disable-end',
+              includes: [
+                /Resource e2e-update-1 disabled: E22 disabled while held/
+              ]
+            },
+            {
+              what: 'E23: 403 names the missing permission',
+              from: 'E23-permission',
+              to: 'E23-not-held',
+              includes: [
+                /HTTP 403/,
+                /MISSING_PERMISSION/,
+                /Lockable Resources\/Reserve \(setNote\)/
+              ]
+            },
+            {
+              what: 'E23: 404 for a resource the lock does not hold',
+              from: 'E23-not-held',
+              to: 'E23-released',
+              includes: [/HTTP 404/, /RESOURCE_NOT_HELD/]
+            },
+            {
+              what: 'E23: 410 after the release',
+              from: 'E23-released',
+              to: 'E23-end',
+              includes: [/HTTP 410/, /no longer active on the server/]
+            }
+          ]
+        }
+      ]
+    : [
+        {
+          job: 'E24',
+          steps: {
+            // continue-on-error: the check step tests the update's outcome.
+            'E24 check': 'success'
+          },
+          logs: [
+            {
+              what: 'E24: an older server -> update the plugin',
+              from: 'E24-update',
+              to: 'E24-update-end',
+              includes: [
+                /The server does not support updates/,
+                /update the Lockable Resources plugin on the server/
+              ]
+            }
+          ]
+        }
+      ]),
   { job: 'verify-failures' }
 ]
 
@@ -313,57 +407,63 @@ async function checkJobs() {
         step ? `got ${step.conclusion}` : 'step not found'
       )
     }
-    if (exp.logs || exp.job.startsWith('E01 E02 E10')) {
-      const log = await gh(`/repos/${repo}/actions/jobs/${job.id}/logs`)
-      for (const l of exp.logs ?? []) {
-        const text = section(log, l.from, l.to)
-        if (text === undefined) {
+    // A job that never ran (no runner, say) has no log: record that and go
+    // on with the other jobs.
+    try {
+      if (exp.logs || exp.job.startsWith('E01 E02 E10')) {
+        const log = await gh(`/repos/${repo}/actions/jobs/${job.id}/logs`)
+        for (const l of exp.logs ?? []) {
+          const text = section(log, l.from, l.to)
+          if (text === undefined) {
+            record(
+              `${exp.job}: ${l.what}`,
+              false,
+              `marker ${l.from} not in the log`
+            )
+            continue
+          }
+          const missing = (l.includes ?? [])
+            .filter((re) => !re.test(text))
+            .map(String)
+          const present = (l.excludes ?? [])
+            .filter((re) => re.test(text))
+            .map(String)
           record(
             `${exp.job}: ${l.what}`,
-            false,
-            `marker ${l.from} not in the log`
+            missing.length === 0 && present.length === 0,
+            [
+              ...missing.map((m) => `missing ${m}`),
+              ...present.map((p) => `found ${p}`)
+            ].join('; ')
           )
-          continue
         }
-        const missing = (l.includes ?? [])
-          .filter((re) => !re.test(text))
-          .map(String)
-        const present = (l.excludes ?? [])
-          .filter((re) => re.test(text))
-          .map(String)
+        if (exp.job.startsWith('E01 E02 E10')) {
+          // Not the action's doing, but users should know: the runner lists the
+          // variables of GITHUB_ENV in the header of every later step.
+          const after = section(log, 'E02-lock-end', 'NO-SUCH-MARK') ?? ''
+          const n = (after.match(PROPERTY_VALUE) ?? []).length
+          record(
+            `${exp.job}: (info) property values in later steps' log headers`,
+            true,
+            `${n} occurrence(s)`
+          )
+        }
+      }
+      for (const a of exp.annotations ?? []) {
+        const list = await gh(
+          `/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`
+        )
+        const found = list.some(
+          (x) => x.annotation_level === a.level && a.message.test(x.message)
+        )
         record(
-          `${exp.job}: ${l.what}`,
-          missing.length === 0 && present.length === 0,
-          [
-            ...missing.map((m) => `missing ${m}`),
-            ...present.map((p) => `found ${p}`)
-          ].join('; ')
+          `${exp.job}: ${a.what}`,
+          found,
+          found ? '' : `${list.length} annotations, none matching ${a.message}`
         )
       }
-      if (exp.job.startsWith('E01 E02 E10')) {
-        // Not the action's doing, but users should know: the runner lists the
-        // variables of GITHUB_ENV in the header of every later step.
-        const after = section(log, 'E02-lock-end', 'NO-SUCH-MARK') ?? ''
-        const n = (after.match(PROPERTY_VALUE) ?? []).length
-        record(
-          `${exp.job}: (info) property values in later steps' log headers`,
-          true,
-          `${n} occurrence(s)`
-        )
-      }
-    }
-    for (const a of exp.annotations ?? []) {
-      const list = await gh(
-        `/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`
-      )
-      const found = list.some(
-        (x) => x.annotation_level === a.level && a.message.test(x.message)
-      )
-      record(
-        `${exp.job}: ${a.what}`,
-        found,
-        found ? '' : `${list.length} annotations, none matching ${a.message}`
-      )
+    } catch (e) {
+      record(`${exp.job}: logs and annotations`, false, e.message)
     }
   }
 }
@@ -461,6 +561,17 @@ function checkAudit() {
       'REMOTE ACQUIRED, REMOTE RELEASED, LOCAL ACQUIRED, LOCAL RELEASED',
     kinds('e2e-interop-2')
   )
+  if (UPDATE) {
+    // E21's resource is disabled when released: the skip-if-locked request
+    // in verify-failures must not get it.
+    for (const [resource, what] of [
+      ['e2e-update-2', 'E21: held once, then given to no one while disabled'],
+      ['e2e-update-1', 'E22: held once (the update leaves the lock alone)']
+    ]) {
+      const k = kinds(resource)
+      record(what, k === 'REMOTE ACQUIRED, REMOTE RELEASED', k)
+    }
+  }
   for (const os of OSES) {
     const k = kinds(`e2e-basic-${os}`)
     record(

@@ -43,6 +43,11 @@ strategy.add(Jenkins.ADMINISTER, entry('admin'))
 ids.each { strategy.add(Jenkins.READ, entry(it)) }
 // What README asks for: Overall/Read plus Lockable Resources/RemoteUse.
 strategy.add(LockableResourcesRootAction.REMOTE, entry('e2e-robot'))
+// And Disable for the update step (E21-E23), on the versions that have it
+// (jenkinsci/lockable-resources-plugin#1154). Not Reserve nor Configure:
+// E23 needs a permission the user lacks.
+def disable = LockableResourcesRootAction.declaredFields.find { it.name == 'DISABLE' }?.get(null)
+if (disable != null) strategy.add(disable, entry('e2e-robot'))
 // Starts e2e-admin and e2e-holder; cannot change them (no Job/Configure).
 strategy.add(Item.READ, entry('e2e-ops'))
 strategy.add(Item.BUILD, entry('e2e-ops'))

@@ -4,7 +4,27 @@ All notable changes to this action. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-24
+
+### Added
+
+- The update sub-action (`/update`), for the plugin's remote `updateLock`
+  ([jenkinsci/lockable-resources-plugin#1154](https://github.com/jenkinsci/lockable-resources-plugin/pull/1154),
+  lockable-resources 1642 or later):
+  changes a resource that a lock of this action holds, with the options of
+  the `updateLock` step (`disabled-cause`, `enable`, `set-note`,
+  `set-labels`, `add-labels`, `remove-labels`, `create-resource`,
+  `delete-resource`). Typically, a job disables a resource it found broken
+  before the resource is released. Like the plugin's client it sends the
+  options as given and leaves every check to the server, and a failure fails
+  the step; transient failures are retried for about 60 s, as for the
+  release.
+
+### Tested
+
+- End-to-end tests (24 cases, E21–E24 for the update step) against
+  lockable-resources 1560 and 1642.
+  See [docs/testing.md](docs/testing.md).
 
 ## [1.0.0] - 2026-12-01
 

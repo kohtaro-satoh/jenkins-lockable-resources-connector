@@ -35,7 +35,8 @@ secrets. The admin password in it is for SSH-side maintenance only.
 ## Run the tests
 
 ```sh
-ssh ops@<host> lrrc-e2e/switch.sh 1560      # or latest; REBUILD=1 for a newer latest
+ssh ops@<host> lrrc-e2e/switch.sh 1560      # or latest; REBUILD=1 for a newer latest,
+                                            # and for both after a change under jenkins/
 gh workflow run e2e.yml -f plugin=1560
 ```
 

@@ -54,6 +54,11 @@ export interface LockApi {
   status(lockId: string, signal?: AbortSignal): Promise<AcquireStatus>
   heartbeat(lockId: string, signal?: AbortSignal): Promise<void>
   release(lockId: string, signal?: AbortSignal): Promise<void>
+  update(
+    lockId: string,
+    fields: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<void>
 }
 
 export class RemoteApiError extends Error {
@@ -162,6 +167,20 @@ export class RemoteApiClient implements LockApi {
       'POST',
       `/lease/${encodeURIComponent(lockId)}/release`,
       undefined,
+      signal
+    )
+  }
+
+  /** POST /lease/{lockId}/update: updateLock for a resource the lock holds. */
+  async update(
+    lockId: string,
+    fields: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.send(
+      'POST',
+      `/lease/${encodeURIComponent(lockId)}/update`,
+      fields,
       signal
     )
   }

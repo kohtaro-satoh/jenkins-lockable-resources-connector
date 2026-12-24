@@ -27,7 +27,11 @@
   `withdrawn`）に分かれること。release が届かない、403、接続の入力が無い、はどれも警告だけになること。
 - **release ステップ**: 解放の前に状態を確かめないこと（STALE になった lease も解放する）、上限までの再送、成功時と
   諦めたときに heartbeat を止めること、諦めても警告だけになること。
-- **入力**: 型のエラー、`GITHUB_` / `RUNNER_` で始まる `variable`、`extra` の未知のキー、空の token。
+- **update ステップ**（`update.ts`）: 与えた入力だけをステップのオプション名で送ること、組み合わせや権限を
+  自分では確かめずにそのまま送ること、`enable: true` で `"disabledCause": null` を送ること、4xx は再送せずサーバーの
+  メッセージで失敗すること、410 と errorCode の無い 404 の説明、一時的な失敗の再送と、上限で失敗すること。
+- **入力**: 型のエラー、`GITHUB_` / `RUNNER_` で始まる `variable`、`extra` の未知のキー、空の token。update の入力は
+  既定値・未指定・空文字・空白・`false` を必ず含め、`enable` と `disabled-cause` の併用を拒むこと。
 - **heartbeat プロセス**: 停止ファイル、状態ファイルの見張り、シグナル、送信中の heartbeat の打ち切り、
   消えたディレクトリを作り直さないこと。
 
@@ -43,6 +47,9 @@ QUEUED からの遷移、終端状態、404 / 410、連続した失敗、任意�
   止まる（post はジョブの状態を見ないので、成功・失敗・キャンセルで 1 ケースにまとめている）。
 - release ステップの release が届かない（20 回失敗）: 警告を出して成功し、post が解放する。
 - STALE の lease: release ステップも post ステップも解放する。
+- update: 保持中のリソースを変更でき、heartbeat プロセスと lease には触らないこと。保持していないリソースは
+  `RESOURCE_NOT_HELD` で失敗、post の解放後は 410 で失敗すること。呼び出しを持たないサーバー（errorCode の無い 404）では
+  1 回で失敗し、プラグインの更新を促すこと。
 - 保存した状態が届かなくても post がロックを見つける、skip、待機中のキャンセル、拒否された要求、
   受付停止中のサーバ（503）。
 
@@ -100,7 +107,7 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | ユーザー       | 権限                                        | 用途                                              |
 | -------------- | ------------------------------------------- | ------------------------------------------------- |
-| `e2e-robot`    | Overall/Read、Lockable Resources/RemoteUse  | Action が使う。README が求める権限そのもの        |
+| `e2e-robot`    | Overall/Read、Lockable Resources/RemoteUse。Disable がある版では Disable も | Action が使う。README が求める権限（update ステップ用に Disable。E23 で権限不足を起こすため Reserve は与えない） |
 | `e2e-ops`      | Overall/Read、Job/Read、Job/Build           | 管理ジョブと Jenkins 側のパイプラインを起動する   |
 | `e2e-norights` | Overall/Read                                | 403 のケース（E13）                               |
 | `admin`        | すべて                                      | SSH 越しの保守だけ。CI には渡さない               |
@@ -113,10 +120,12 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 | OP              | 内容                                                                                         |
 | --------------- | -------------------------------------------------------------------------------------------- |
-| `version`       | 動いている lockable-resources の版。ワークフローの入力と照合する                             |
-| `reset`         | リモートの lease と待ちをすべて解放し、Jenkins 側のパイプラインを止め、受付を再開する       |
+| `version`       | 動いている lockable-resources の版。ワークフローの入力と照合する。update の呼び出しの有無（`update=`） |
+| `reset`         | リモートの lease と待ちをすべて解放し、Jenkins 側のパイプラインを止め、無効化された `e2e-` リソースを有効に戻し、受付を再開する |
 | `queue`         | あるリソースを待っている要求の数                                                             |
 | `accept`        | `acceptNewAcquires` を切り替える                                                             |
+| `info`          | update のケース用に、リソースの状態（占有中か、無効化とその原因、注記、ラベル）を出す         |
+| `enable`        | リソースを有効に戻す（Enable ボタンと同じ）                                                  |
 | `release-stale` | STALE の lease を管理者として解放する                                                        |
 | `records`       | リモートの記録の一覧（調査用）                                                               |
 | `audit`         | ある時刻以降の監査ログ（`LRA|…` の行）                                                       |
@@ -131,7 +140,8 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 ### 4.2 ワークフロー
 
-- プラグインの版を入力に、手動で起動する。サーバで別の版が動いていれば `preflight` が止める。
+- プラグインの版を入力に、手動で起動する。サーバで別の版が動いていれば `preflight` が止める。`preflight` はサーバに
+  `POST /lease/{lockId}/update` があるかも確かめる。あれば E21〜E23 を、無ければ E24 を走らせる。
 - Jenkins は共有なので、run は 1 本ずつ（`concurrency`）。
 - サーバの URL と token はリポジトリの Variables と Secrets（`E2E_SERVER_URL`、`E2E_ROBOT_TOKEN`、`E2E_OPS_TOKEN`、
   `E2E_NORIGHTS_TOKEN`）。
@@ -139,7 +149,8 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
   1. `preflight`: 版の照合、`OP=reset`、開始時刻の記録
   2. 下表で「並列」のケース
   3. E12 を単独で。新規要求の受付停止はサーバ全体に効くため
-  4. `verify-failures`: 失敗系のケースが残したもの（解放済みの lease と、E20 の STALE の lease）を確かめ、`OP=release-stale`
+  4. `verify-failures`: 失敗系のケースが残したもの（解放済みの lease と、E20 の STALE の lease）を確かめ、`OP=release-stale`。
+     E21 のリソースは解放されたが無効のままで、どの占有要求にも渡らないことを確かめてから `OP=enable`
   5. `judge`
   6. `cleanup`（常に）: `OP=reset`
 - **想定どおりの失敗**: いくつかのケースはわざと失敗する。保持中にステップが失敗しても、post ステップは解放しなければならない。
@@ -175,6 +186,10 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 | E18  | ランナーからサーバへの通信を止める（iptables）: 保持中に 30 秒、release 中に 15 秒          | heartbeat の失敗は記録されるが lease は生き残る。release は再送して成功する                                                | ubuntu                     | 並列   |
 | E19  | E17 と同じだが release ステップが無い                                                        | ジョブの終わりに post ステップが STALE の lease を終わらせる                                                               | ubuntu                     | 並列   |
 | E20  | ジョブの終わりまでランナーからサーバへの通信を止める（iptables）。release ステップなし        | post ステップが再送し、警告だけ出す。ジョブは成功する。lease は STALE のまま管理者を待つ                                   | ubuntu                     | 並列   |
+| E21  | 保持中にステップが失敗し、`if: failure()` の update ステップがリソースを無効化する（名前は `variable` から） | `[remote: <client-id>] <原因>` で無効化され、保持は続く。post が解放し、解放後も無効のまま。skip-if-locked の要求に渡らない | ubuntu | 並列 |
+| E22  | ラベルで保持中に update（名前は出力 `resources` から）: 無効化し、`enable: true` で戻す        | サーバで無効化・有効化される。lease は ACQUIRED のまま。監査ログで保持は 1 回                                              | ubuntu                     | 並列   |
+| E23  | update が拒否される: Reserve なしの `set-note`、保持していないリソース、解放の後              | 403 `MISSING_PERMISSION`（Reserve を名指し）、404 `RESOURCE_NOT_HELD`、410。どのステップも失敗し、何も変わらない          | ubuntu                     | 並列   |
+| E24  | update の呼び出しを持たないサーバ（1560）への update                                          | ステップはすぐ失敗し、プラグインの更新を促す。lease は ACQUIRED のまま                                                     | ubuntu                     | 並列   |
 
 対象外: priority 以外の並び順（サーバの責任で、プラグインのテストが持つ）、Jenkins の再起動をまたぐ挙動
 （リモートの記録はメモリにあり、プラグインの設計として消える）、self-hosted runner（公開リポジトリに self-hosted runner を
@@ -182,18 +197,32 @@ Windows と macOS のランナーからも、コンテキストパス付きの�
 
 ### 4.4 結果
 
-| プラグイン                    | run                                                                                                           | 判定    |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61（最新）   | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
-| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
+| プラグイン                      | run                                                                                                           | 判定      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------- |
+| 1642.vd7a_eb_a_8c8a_53（最新）  | [51051649566](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51051649566) | 106 / 106 |
+| 1560.va_b_cd589f23eb_           | [51045672385](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51045672385) | 92 / 92   |
 
-（2026-12-01。post ステップがジョブの成否にかかわらず解放し、再送を info で出す版で、E01〜E20）1 run は約 3 分。どちらの版でも、
-監査ログに二重に保持されたリソースは無く（31 リソース、80 イベント）、priority の順と Jenkins / Actions の順も期待どおりだった。
-E09、E11、E15、E16、E17、E19 の lease は解放されていた（`FAILED`/`RELEASED`。E17 と E19 は STALE になってから）。
-STALE のまま残ったのは E20 だけで、管理者役のステップが解放した。
-E20 のステップの警告の注釈は 2 件（release が届かなかったこと、heartbeat の失敗）だった。
+（2026-12-22。update ステップを加えた版で、E01〜E24。E21〜E23 は update の呼び出しがある 1642 で、E24 は無い 1560 で走る）
+どちらの版でも、監査ログに二重に保持されたリソースは無く（1642 は 34 リソース、86 イベント。1560 は 32 リソース、82 イベント）、
+priority の順と Jenkins / Actions の順も期待どおりだった。E17、E19、E20 は下の 2026-12-01 の結果と同じだった。
+1642 では、`if: failure()` の update ステップが E21 のリソースを `[remote: <client-id>]` 付きの原因で無効化し、
+post が解放した後も無効のままで、skip-if-locked の要求に渡らなかった（E21）。ラベルで保持中に無効化し `enable: true` で戻しても、
+lease は ACQUIRED のままだった（E22）。拒否される 3 つの update（Reserve を名指しする 403、404 `RESOURCE_NOT_HELD`、410）は
+どれもステップが失敗し、何も変わらなかった（E23）。監査ログでは、E21 と E22 のリソースはそれぞれ 1 回だけ保持されていた。
+1560 では、update ステップが「The server does not support updates」で失敗し、lease は解放のステップまで ACQUIRED のままだった（E24）。
 
 同じワークフローの以前の結果:
+
+- 2026-12-22、E21〜E24 を加えた最初の 1642 の run: 102 / 109（[51006170177](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51006170177)）。`continue-on-error` を付けた、
+  拒否される update ステップに判定が `failure` を期待していた（直した）。続く 2 回は GitHub が macOS のジョブにランナーを
+  割り当てなかった（[51016475763](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51016475763) は判定がログの無い最初のジョブで止まった。直した。[51048262932](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51048262932) は 95 / 105 で、
+  落ちたのはすべて macOS の項目）。update の項目はどの run でも合格した。
+
+- 2026-12-01、post ステップがジョブの成否にかかわらず解放し、再送を info で出す版（E01〜E20）: 1611（[46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522)）と
+  1560（[46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426)）で 89 / 89。監査ログに二重に保持されたリソースは無かった（31 リソース、80 イベント）。
+  E09、E11、E15、E16、E17、E19 の lease は解放されていた（`FAILED`/`RELEASED`。E17 と E19 は STALE になってから）。
+  STALE のまま残ったのは E20 だけで、管理者役のステップが解放した。E20 のステップの警告の注釈は 2 件
+  （release が届かなかったこと、heartbeat の失敗）だった。1 run は約 3 分。
 
 - 2026-12-01、再送を info にする前: 1611（[46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)）と 1560（[46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)）で 88 / 88。
   判定は通ったが、E20 の警告の注釈 10 件はすべて再送で、「解放できなかった」の警告は入っていなかった。いまは判定ジョブがこれを確かめる。
@@ -210,6 +239,11 @@ E20 のステップの警告の注釈は 2 件（release が届かなかった�
   入れないよう書いた。
 - API で見ると、わざと失敗させたステップの結論は `failure` になる（`timeout-minutes` で打ち切られたステップも同じ）。
   job レベルの `continue-on-error` を付けたジョブも結論は `failure` で、run は緑のままになる。
+- ステップに `continue-on-error: true` を付けると、API で見たステップの結論は失敗しても `success` になる（`failure` になるのは
+  outcome だけ）。判定は、そのステップを確かめる次のステップを見る。
+- GitHub がホストする macOS（arm64）のランナーは、容量不足になることがある。ジョブは 15 分待ってから
+  「The job was not acquired by Runner of type hosted even after multiple attempts」で取り消され、ログも残らない。
+  判定はそれを記録して残りのジョブを調べ続ける。時間をおいて走らせ直す。
 
 ### 4.5 走らせ方
 

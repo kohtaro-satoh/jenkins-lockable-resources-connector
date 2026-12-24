@@ -4,6 +4,7 @@
 // e2e-admin and e2e-holder jobs). Plain Node, no dependencies.
 //
 //   e2e.mjs preflight <1560|latest>            check the plugin version, reset, print since=<epoch ms>
+//                                              and update=<true|false> (POST /lease/{lockId}/update exists)
 //   e2e.mjs admin <op> [arg]                   run e2e-admin, print its E2E| lines
 //   e2e.mjs holder <resource> <seconds> <held|waiting>
 //                                              start e2e-holder, wait until it holds / waits, print number=<n>
@@ -145,7 +146,8 @@ function output(name, value) {
 const commands = {
   async preflight(plugin) {
     const since = Date.now()
-    const version = field(await admin('version'), 'version')
+    const info = await admin('version')
+    const version = field(info, 'version')
     const is1560 = version?.startsWith('1560.')
     if ((plugin === '1560') !== is1560) {
       throw new Error(
@@ -156,6 +158,7 @@ const commands = {
     for (const line of await admin('reset')) console.log(line)
     output('since', since)
     output('version', version)
+    output('update', field(info, 'update') === 'true')
   },
 
   async admin(op, arg) {

@@ -110,6 +110,7 @@ export class ScriptedApi implements LockApi {
   ]
   heartbeatSteps: Array<Step<void>> = [undefined]
   releaseSteps: Array<Step<void>> = [undefined]
+  updateSteps: Array<Step<void>> = [undefined]
 
   async acquire(body: AcquireBody): Promise<string> {
     return this.run('acquire', this.acquireSteps, body)
@@ -122,6 +123,9 @@ export class ScriptedApi implements LockApi {
   }
   async release(lockId: string): Promise<void> {
     return this.run('release', this.releaseSteps, lockId)
+  }
+  async update(lockId: string, fields: Record<string, unknown>): Promise<void> {
+    return this.run('update', this.updateSteps, { lockId, fields })
   }
   count(op: string): number {
     return this.calls.filter((c) => c.op === op).length

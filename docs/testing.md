@@ -32,8 +32,16 @@ Four layers, from fast and local to slow and real. The design they check is in
 - **Release step:** no state check before the release (a lease that went
   STALE is released), retries up to the limit, stopping the heartbeats on
   success and on giving up; giving up only warns.
+- **Update step** (`update.ts`): it sends the inputs given, under the step's
+  option names, and nothing else; it sends options that do not go together as
+  they are, without checks of its own; `enable: true` sends
+  `"disabledCause": null`; a 4xx is not retried and fails with the server's
+  message; the explanations for 410 and for a 404 without an errorCode;
+  transient failures are retried, and it fails at the limit.
 - **Inputs:** type errors, a `variable` starting with `GITHUB_` / `RUNNER_`,
-  unknown `extra` keys, an empty token.
+  unknown `extra` keys, an empty token. The update inputs always include
+  defaults, unset values, empty strings, blanks and `false`, and `enable`
+  together with `disabled-cause` is refused.
 - **Heartbeat process:** the stop file, the state-file watchdog, signals,
   aborting a heartbeat in flight, not recreating a removed directory.
 
@@ -54,6 +62,11 @@ row, any heartbeat status, 503. The client's intervals are scaled by
 - A release step whose release does not get through (20 failures): it warns
   and succeeds, and the post step releases.
 - A STALE lease: the release step, and the post step, release it.
+- Update: it changes a resource the lock holds and leaves the heartbeat
+  process and the lease alone; a resource the lock does not hold fails with
+  `RESOURCE_NOT_HELD`, and after post's release it fails with 410. Against a
+  server without the call (a 404 without an errorCode) it fails after one
+  attempt and asks for the plugin to be updated.
 - Post finds the lock even if the saved state did not reach it; skip; cancel
   while queued; a refused request; a paused server (503).
 
@@ -123,7 +136,7 @@ real Jenkins over https through a reverse proxy with a context path.
 
 | User           | Permissions                                 | Used for                                              |
 | -------------- | ------------------------------------------- | ----------------------------------------------------- |
-| `e2e-robot`    | Overall/Read, Lockable Resources/RemoteUse  | the action: exactly what the README asks for          |
+| `e2e-robot`    | Overall/Read, Lockable Resources/RemoteUse; Disable where the plugin has it | the action: what the README asks for (Disable for the update step, not Reserve, so E23 meets a missing permission) |
 | `e2e-ops`      | Overall/Read, Job/Read, Job/Build           | starting the admin job and the Jenkins-side pipeline  |
 | `e2e-norights` | Overall/Read                                | the 403 case (E13)                                    |
 | `admin`        | everything                                  | maintenance over SSH only; never given to CI          |
@@ -138,10 +151,12 @@ Job/Configure). Arguments are checked (`e2e-` resource names only, and so on).
 
 | OP              | Does                                                                                              |
 | --------------- | ------------------------------------------------------------------------------------------------- |
-| `version`       | the running lockable-resources version, compared with the workflow input                          |
-| `reset`         | releases every remote lease and waiting request, stops the holder pipelines, accepts requests again |
+| `version`       | the running lockable-resources version, compared with the workflow input, and whether it has the update call (`update=`) |
+| `reset`         | releases every remote lease and waiting request, stops the holder pipelines, enables disabled `e2e-` resources, accepts requests again |
 | `queue`         | how many requests wait for a resource                                                             |
 | `accept`        | sets `acceptNewAcquires`                                                                          |
+| `info`          | a resource's state for the update cases: locked, disabled and the cause, note, labels             |
+| `enable`        | enables a resource, as the Enable button does                                                     |
 | `release-stale` | releases STALE leases as an administrator would                                                   |
 | `records`       | lists the remote records (debugging)                                                              |
 | `audit`         | audit trail lines (`LRA|…`) since a time                                                          |
@@ -160,7 +175,9 @@ Jenkins would be open to anyone.
 ### 4.2 Workflow
 
 - Started by hand with the plugin version as input; `preflight` stops the run
-  if the server runs another version.
+  if the server runs another version. It also asks whether the server has
+  `POST /lease/{lockId}/update`: E21–E23 run where it does, E24 where it does
+  not.
 - One run at a time (`concurrency`), since the Jenkins is shared.
 - The server URL and tokens are repository variables and secrets
   (`E2E_SERVER_URL`, `E2E_ROBOT_TOKEN`, `E2E_OPS_TOKEN`, `E2E_NORIGHTS_TOKEN`).
@@ -169,7 +186,8 @@ Jenkins would be open to anyone.
   2. the cases below marked "parallel"
   3. E12 alone: pausing new requests affects the whole server
   4. `verify-failures`: what the failure cases left (released leases, and
-     E20's STALE one), then `OP=release-stale`
+     E20's STALE one), then `OP=release-stale`; E21's resource, free but
+     disabled, is given to no lock request, then `OP=enable`
   5. `judge`
   6. `cleanup` (always): `OP=reset`
 - **Expected failures.** Several cases fail on purpose: a step fails while
@@ -211,6 +229,10 @@ Jenkins would be open to anyone.
 | E18  | the runner loses the server (iptables): 30 s while holding, 15 s during the release                          | heartbeat failures are recorded but the lease survives; the release retries and succeeds                                      | ubuntu                     | parallel |
 | E19  | like E17, but no release step                                                                                | the post step ends the STALE lease at the end of the job                                                                      | ubuntu                     | parallel |
 | E20  | the runner loses the server (iptables) until the end of the job, no release step                             | the post step retries, then only warns; the job succeeds; the lease is left STALE for an administrator                        | ubuntu                     | parallel |
+| E21  | a step fails while holding; an `if: failure()` update step disables the resource (name from `variable`)     | disabled with `[remote: <client-id>] <cause>`, still held; post releases it; free but disabled, a skip-if-locked request does not get it | ubuntu | parallel |
+| E22  | update while holding a label lock (name from the `resources` output): disable, then `enable: true`         | disabled and enabled on the server; the lease stays ACQUIRED; held once in the audit trail                                   | ubuntu                     | parallel |
+| E23  | update refused: `set-note` without Reserve, a resource the lock does not hold, after the release            | 403 `MISSING_PERMISSION` naming Reserve, 404 `RESOURCE_NOT_HELD`, 410; each step fails and nothing changes                    | ubuntu                     | parallel |
+| E24  | update against a server without the call (1560)                                                              | the step fails at once and says to update the plugin; the lease stays ACQUIRED                                               | ubuntu                     | parallel |
 
 Not covered: orderings other than priority (the server's job, covered by the
 plugin's tests); behaviour across a Jenkins restart (remote records live in
@@ -219,22 +241,44 @@ self-hosted runner on a public repository is a risk, so none is attached).
 
 ### 4.4 Results
 
-| Plugin                        | Run                                                                                                           | Judge   |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- |
-| 1611.vd91dca_329d61 (latest)  | [46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522) | 89 / 89 |
-| 1560.va_b_cd589f23eb_         | [46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426) | 89 / 89 |
+| Plugin                          | Run                                                                                                           | Judge     |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------- |
+| 1642.vd7a_eb_a_8c8a_53 (latest) | [51051649566](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51051649566) | 106 / 106 |
+| 1560.va_b_cd589f23eb_           | [51045672385](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51045672385) | 92 / 92   |
 
-(2026-12-01, with the post step releasing whatever the job's outcome, E01–E20,
-retries logged as info.)
-A run takes about 3 minutes. On both versions the audit trail showed no
-resource held twice (80 events on 31 resources), and the priority and
-Jenkins/Actions orders were as expected. The leases of E09, E11, E15, E16, E17
-and E19 were released (`FAILED`/`RELEASED`), E17's and E19's after going
-STALE; only E20's was left STALE, and the administrator step released it.
-E20's step had two warning annotations: the release that did not get through,
-and the heartbeat failures.
+(2026-12-22, with the update step, E01–E24: E21–E23 on 1642, which has the
+update call, E24 on 1560, which does not.)
+On both versions the audit trail showed no resource held twice (86 events on
+34 resources on 1642, 82 on 32 on 1560), and the priority and Jenkins/Actions
+orders were as expected; E17, E19 and E20 went as in the 2026-12-01 runs
+below.
+On 1642, the `if: failure()` update step disabled E21's resource with the
+`[remote: <client-id>]` cause; post released it, it stayed disabled, and a
+skip-if-locked request did not get it (E21). Disabling and then
+`enable: true` during a label lock left the lease ACQUIRED (E22). The three
+refused updates (403 naming Reserve, 404 `RESOURCE_NOT_HELD`, 410) each failed
+the step and changed nothing (E23). The audit trail shows E21's and E22's
+resources each held once.
+On 1560, the update step failed with "The server does not support updates",
+and the lease stayed ACQUIRED until the release step (E24).
 
 Earlier runs of the same workflow:
+
+- 2026-12-22, the first runs with E21–E24 on 1642: 102 / 109
+  ([51006170177](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51006170177)), the judge expecting `failure` from refused update
+  steps that have `continue-on-error` (fixed); then two runs where GitHub gave
+  the macOS jobs no runner ([51016475763](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51016475763), where the judge also stopped
+  at the first job without a log, fixed; and [51048262932](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/51048262932), 95 / 105,
+  every failed check a macOS one). The update checks passed in all of them.
+
+- 2026-12-01, with the post step releasing whatever the job's outcome,
+  E01–E20: 89 / 89 on 1611 ([46544497522](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46544497522)) and 1560
+  ([46543907426](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46543907426)). The audit trail showed no resource held twice (80
+  events on 31 resources). The leases of E09, E11, E15, E16, E17 and E19 were
+  released (`FAILED`/`RELEASED`), E17's and E19's after going STALE; only
+  E20's was left STALE, and the administrator step released it. E20's step
+  had two warning annotations: the release that did not get through, and the
+  heartbeat failures. A run took about 3 minutes.
 
 - 2026-12-01, before retries were logged as info: 88 / 88 on 1611
   ([46533868739](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46533868739)) and 1560 ([46534541278](https://github.com/kohtaro-satoh/jenkins-lockable-resources-connector/actions/runs/46534541278)).
@@ -257,6 +301,13 @@ Learned on the way:
 - Through the API, a step that failed on purpose concludes `failure`, a step
   cut off by `timeout-minutes` included. A job with job-level
   `continue-on-error` also concludes `failure`, while the run stays green.
+- A step with step-level `continue-on-error: true` concludes `success` through
+  the API even when it failed; only its outcome is `failure`. The judge looks
+  at the step that checks it instead.
+- GitHub's hosted macOS (arm64) runners are sometimes out of capacity: the job
+  waits 15 minutes, is cancelled with "The job was not acquired by Runner of
+  type hosted even after multiple attempts", and has no log. The judge records
+  that and goes on with the other jobs; run the workflow again later.
 
 ### 4.5 Running them
 

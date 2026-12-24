@@ -1,0 +1,71 @@
+name: Jenkins Lockable Resources Connector - update
+description: >-
+  Change a resource held by a lock of
+  kohtaro-satoh/jenkins-lockable-resources-connector, as updateLock does in a
+  pipeline: for example, disable a resource found broken before it is
+  released.
+author: kohtaro-satoh
+branding:
+  icon: edit
+  color: blue
+
+inputs:
+  lock-id:
+    description: The lock step's lock-id output.
+    required: true
+  resource:
+    description: >-
+      Name of the resource to change (updateLock resource). It must be one
+      that this lock holds.
+    required: true
+  disabled-cause:
+    description: >-
+      Disable the resource with this cause (updateLock disabledCause). Empty
+      changes nothing; to enable the resource, use enable.
+    required: false
+  enable:
+    description: >-
+      true enables the resource (updateLock disabledCause: null). Not together
+      with disabled-cause. Default false.
+    required: false
+  set-note:
+    description: Replace the note (updateLock setNote).
+    required: false
+  set-labels:
+    description: >-
+      Replace the labels, space separated (updateLock setLabels). Not together
+      with add-labels or remove-labels.
+    required: false
+  add-labels:
+    description: Add labels, space separated (updateLock addLabels).
+    required: false
+  remove-labels:
+    description: Remove labels, space separated (updateLock removeLabels).
+    required: false
+  create-resource:
+    description: >-
+      updateLock createResource. Changes nothing here: a resource the lock
+      holds exists. Default false.
+    required: false
+  delete-resource:
+    description: >-
+      updateLock deleteResource. Refused by the server, as for a locked
+      resource in a pipeline. Default false.
+    required: false
+  server-url:
+    description: >-
+      Same as the lock step. Defaults to the LOCKABLE_RESOURCES_SERVER_URL
+      environment variable.
+    required: false
+  username:
+    description: >-
+      Same as the lock step. Defaults to the LOCKABLE_RESOURCES_USERNAME
+      environment variable.
+    required: false
+  token:
+    description: Same as the lock step. Never read from the environment.
+    required: true
+
+runs:
+  using: node24
+  main: ../dist/update.js
